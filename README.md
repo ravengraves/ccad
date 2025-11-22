@@ -33,7 +33,7 @@ ccad_write_step(box, "box.step", -1);
 
 ```c
 double r1 = 1.0, h = 4.0;
-	Shape circle = ccad_circle(0.0, 0.0, r1);
+Shape circle = ccad_circle(0.0, 0.0, r1);
 Shape square = ccad_rectangle(0.0, 0.0, 1.0, 1.0);
 Shape square_z = ccad_translate(square, 0.0, 0.0, h);
 Shape square2_z = ccad_translate(square, 0.0, 0.0, -h);
@@ -95,10 +95,6 @@ f3d box.step
   - `ccad_polygon(pts, npts)` - arbitrary polygon from an array of points
   - `ccad_sphere(cx, cy, cz, radius)` - 3-D sphere
   - `ccad_box(x1, y1, z1, x2, y2, z2)` - rectangular prism
-  - `ccad_cylinder(cx, cy, cz, r, h)` - right circular cylinder
-  - `ccad_cone(cx, cy, cz, r1, r2, h)` - right circular cone
-  - `ccad_torus(cx, cy, cz, R, r)` - torus
-  - `ccad_arc(x1, y1, x2, y2, x3, y3)` - circular arc
 
 - **Transformations:**
   - `ccad_translate(s, dx, dy, dz)` - move shape by a vector
@@ -121,13 +117,7 @@ f3d box.step
   - `ccad_quadratic_spline_wire(pts, npts)` - create a sequence of splines defined by endponts and middle control points x1 y1 z1 xm ym zm x2 y2 z2  ...
   - `ccad_face_from_wire(wire)` - build a face from a wire
 
-- **Mesh / export:**
-  - `ccad_write_step(s, filename, nlen)` - write STEP file
-  - `ccad_write_stl(s, filename, nlen, resolution)` - write STL file
-  - `ccad_write_iges(s, filename, nlen)` - write IGES file
-  - `ccad_write_obj(s, filename, nlen, resolution)` - write OBJ file
-
-- **Shape cleanup:**
+- **Geometry improvement:**
   - `ccad_simplify(s)` - merge overlapping geometry
   - `ccad_simplify_to_solid(s)` - fill holes and convert to a solid
 
@@ -137,11 +127,15 @@ f3d box.step
   - `ccad_surface_area(s)` - surface area of a solid
   - `ccad_centroid(s, cx, cy, cz)` - centroid coordinates
   - `ccad_inertia(s, density, Ixx, Iyy, Izz)` - inertia tensor
-
-- **Shape type:**
   - `ccad_shape_type(s)` - returns 0 = Edge, 1 = Wire, 2 = Face, 3 = Solid, 4 = Other
 
-- **Cleanup:**
+- **Mesh / export:**
+  - `ccad_write_step(s, filename, nlen)` - write STEP file
+  - `ccad_write_stl(s, filename, nlen, resolution)` - write STL file
+  - `ccad_write_iges(s, filename, nlen)` - write IGES file
+  - `ccad_write_obj(s, filename, nlen, resolution)` - write OBJ file
+
+- **Memory Cleanup:**
   - `ccad_free(s)` - release a shape's memory
 
 

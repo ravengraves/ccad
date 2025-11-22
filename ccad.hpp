@@ -14,10 +14,6 @@ Shape ccadcpp_polygon(const double *pts, size_t npts);
 
 Shape ccadcpp_sphere(double cx, double cy, double cz, double radius);
 Shape ccadcpp_box(double x1, double y1, double z1, double x2, double y2, double z2);
-Shape ccadcpp_cylinder(double cx, double cy, double cz, double r, double h);
-Shape ccadcpp_cone(double cx, double cy, double cz, double r1, double r2, double h);
-Shape ccadcpp_torus(double cx, double cy, double cz, double R, double r);
-Shape ccadcpp_arc(double x1, double y1, double x2, double y2, double x3, double y3);
 
 /* ---- transformations ------------------------------------------------- */
 Shape ccadcpp_translate(Shape s, double dx, double dy, double dz);
@@ -43,13 +39,7 @@ Shape ccadcpp_loft(const Shape *shapes, size_t n, bool solid, bool ruled);
 Shape ccadcpp_quadratic_spline_wire(const double *pts, size_t npts);
 Shape ccadcpp_face_from_wire(Shape wire);
 
-/* ---- mesh / export --------------------------------------------------- */
-int ccadcpp_write_step(Shape s, const char *filename);
-int ccadcpp_write_stl(Shape s, const char *filename, float resolution);
-int ccadcpp_write_iges(Shape s, const char *filename);
-int ccadcpp_write_obj(Shape s, const char *filename, float resolution);
-
-/* ---- shape cleanup --------------------------------------------------- */
+/* ---- geometry cleanup ------------------------------------------------ */
 Shape ccadcpp_simplify(const Shape s);
 Shape ccadcpp_simplify_to_solid(const Shape s);
 
@@ -65,6 +55,12 @@ int ccadcpp_inertia(Shape s, double density,
 // Enumerator
 // 0 = Edge, 1 = Wire, 2 = Face, 3 = Solid, 4 = Other
 int ccadcpp_shape_type(Shape s);
+
+/* ---- mesh / export --------------------------------------------------- */
+int ccadcpp_write_step(Shape s, const char *filename);
+int ccadcpp_write_stl(Shape s, const char *filename, float resolution);
+int ccadcpp_write_iges(Shape s, const char *filename);
+int ccadcpp_write_obj(Shape s, const char *filename, float resolution);
 
 /* ---- cleanup -------------------------------------------------------- */
 void ccadcpp_free(Shape s);
