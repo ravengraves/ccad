@@ -20,7 +20,7 @@
 /* ------------------------------------------------------------------ */
 void test_ccad_api(void) {
 	double cx, cy, cz;
-	int rc;
+	int ret;
 
 	/* -------------------------------------------------------------- */
 	/* 1. Box - unit cube */
@@ -29,8 +29,8 @@ void test_ccad_api(void) {
 	assert(box != NULL);
 	double vol_box = ccad_volume(box);
 	assert(fabs(vol_box - 1.0) < EPS);
-	rc = ccad_centroid(box, &cx, &cy, &cz);
-	assert(rc == 0);
+	ret = ccad_centroid(box, &cx, &cy, &cz);
+	assert(ret == 0);
 	assert(fabs(cx - 0.5) < EPS);
 	assert(fabs(cy - 0.5) < EPS);
 	assert(fabs(cz - 0.5) < EPS);
@@ -44,8 +44,8 @@ void test_ccad_api(void) {
 	double vol_sphere = ccad_volume(sphere);
 	double expected_vol_sphere = (4.0 / 3.0) * M_PI * r * r * r;
 	assert(fabs(vol_sphere - expected_vol_sphere) < EPS);
-	rc = ccad_centroid(sphere, &cx, &cy, &cz);
-	assert(rc == 0);
+	ret = ccad_centroid(sphere, &cx, &cy, &cz);
+	assert(ret == 0);
 	assert(fabs(cx) < EPS);
 	assert(fabs(cy) < EPS);
 	assert(fabs(cz) < EPS);
@@ -57,8 +57,8 @@ void test_ccad_api(void) {
 				1.0, 1.0, 1.0);
 	Shape t_box_translated = ccad_translate(t_box, 3.0, -2.0, 5.0);
 	assert(t_box_translated != NULL);
-	rc = ccad_centroid(t_box_translated, &cx, &cy, &cz);
-	assert(rc == 0);
+	ret = ccad_centroid(t_box_translated, &cx, &cy, &cz);
+	assert(ret == 0);
 	assert(fabs(cx - (0.5 + 3.0)) < EPS);
 	assert(fabs(cy - (0.5 - 2.0)) < EPS);
 	assert(fabs(cz - (0.5 + 5.0)) < EPS);
@@ -76,8 +76,8 @@ void test_ccad_api(void) {
 					   0.0, 0.0, 1.0, /* axis direction (z) */
 					   M_PI / 2.0);	  /* 90° */
 	assert(r_box_rotated != NULL);
-	rc = ccad_centroid(r_box_rotated, &cx, &cy, &cz);
-	assert(rc == 0);
+	ret = ccad_centroid(r_box_rotated, &cx, &cy, &cz);
+	assert(ret == 0);
 	double orig_cx = 1.5, orig_cy = 0.5, orig_cz = 0.5;
 	double expected_cx = -orig_cy; /* rotation around Z */
 	double expected_cy = orig_cx;
@@ -96,8 +96,8 @@ void test_ccad_api(void) {
 				1.0, 1.0, 1.0);
 	Shape s_box_scaled = ccad_scale(s_box, 2.0, 3.0, 4.0);
 	assert(s_box_scaled != NULL);
-	rc = ccad_centroid(s_box_scaled, &cx, &cy, &cz);
-	assert(rc == 0);
+	ret = ccad_centroid(s_box_scaled, &cx, &cy, &cz);
+	assert(ret == 0);
 	double expected_cx_s = 0.5 * 2.0;
 	double expected_cy_s = 0.5 * 3.0;
 	double expected_cz_s = 0.5 * 4.0;
@@ -120,8 +120,8 @@ void test_ccad_api(void) {
 				  0.0, 1.0, 0.0, /* axis direction (Y) */
 				  2.0 * M_PI);	 /* full revolution */
 	assert(cyl != NULL);
-	rc = ccad_centroid(cyl, &cx, &cy, &cz);
-	assert(rc == 0);
+	ret = ccad_centroid(cyl, &cx, &cy, &cz);
+	assert(ret == 0);
 	assert(fabs(cx - 0.0) < EPS);
 	assert(fabs(cy - h_cyl / 2.0) < EPS);
 	assert(fabs(cz - 0.0) < EPS);
@@ -132,7 +132,7 @@ void test_ccad_api(void) {
 	ccad_free(cyl);
 
 	/* -------------------------------------------------------------- */
-	/* 7. Loft - frustum from two circles at z=0 and z=h */
+	/* 7. Loft - frustum from two ciretles at z=0 and z=h */
 	double r1 = 1.0, r2 = 2.0, h_frustum = 4.0;
 	Shape circle1 = ccad_circle(0.0, 0.0, r1);
 	Shape circle2 = ccad_circle(0.0, 0.0, r2);
@@ -140,8 +140,8 @@ void test_ccad_api(void) {
 	const Shape loft_shapes[2] = {circle1, circle2_z};
 	Shape frustum = ccad_loft(loft_shapes, 2, 1, 1);
 	assert(frustum != NULL);
-	rc = ccad_centroid(frustum, &cx, &cy, &cz);
-	assert(rc == 0);
+	ret = ccad_centroid(frustum, &cx, &cy, &cz);
+	assert(ret == 0);
 	double vol_frustum = M_PI * h_frustum * (r1 * r1 + r1 * r2 + r2 * r2) / 3.0;
 	double expected_cz2 = h_frustum * (r1 * r1 + 2.0 * r1 * r2 + 3.0 * r2 * r2)
 			/ (4.0 * (r1 * r1 + r1 * r2 + r2 * r2));

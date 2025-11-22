@@ -8,6 +8,7 @@
 #include <fstream>
 #include <iomanip>
 #include <vector>
+#include <array>
 
 // OCCT core geometry & topology
 #include <BRepBuilderAPI_FindPlane.hxx>
@@ -45,11 +46,14 @@
 #include <BRepOffsetAPI_MakePipeShell.hxx>
 #include <BRepOffsetAPI_ThruSections.hxx> // needed for loft
 
-// OCCT meshing & file export
+// OCCT meshing & file IO
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <IGESControl_Writer.hxx>
 #include <STEPControl_Writer.hxx>
 #include <StlAPI_Writer.hxx>
+#include <IGESControl_Reader.hxx>
+#include <STEPControl_Reader.hxx>
+#include <StlAPI_Reader.hxx>
 
 // OCCT geometry utilities
 #include <Geom_BSplineCurve.hxx>
@@ -61,6 +65,7 @@
 #include <gp_GTrsf.hxx>
 #include <gp_Trsf.hxx>
 #include <gp_Vec.hxx>
+#include <gp_Pln.hxx>
 
 // OCCT analysis & repair
 #include <BRepAdaptor_CompCurve.hxx>
@@ -1155,4 +1160,179 @@ int ccadcpp_write_obj(Shape s, const char *filename, float resolution) {
 		file.close();
 		return 0;
 	} catch(...) { return -1; }
+}
+
+
+//// Load a STEP file.
+//   * If the file contains a single root shape it is returned directly.
+//   * If several roots are present they are combined into a compound.
+//   * Returns nullptr on any error.
+Shape ccadcpp_read_step(const char *filename)
+{
+    if (!filename) return nullptr;
+
+    try {
+        STEPControl_Reader reader;
+        IFSelect_ReturnStatus stat = reader.ReadFile(filename);
+        if (stat != IFSelect_RetDone) return nullptr;
+
+        // Transfer all roots
+        reader.TransferRoots();
+        int n = reader.NbShapes();
+        if (n == 0) return nullptr;
+
+        if (n == 1) {
+            TopoDS_Shape shape = reader.OneShape();
+            return new TopoDS_Shape(shape);
+        }
+
+        // Multiple roots - make a compound
+        TopoDS_Compound comp;
+        BRep_Builder builder;
+        builder.MakeCompound(comp);
+        for (int i = 1; i <= n; ++i)
+            builder.Add(comp, reader.Shape(i));
+
+        return new TopoDS_Shape(comp);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+//// Load an STL file (ASCII or binary) and return a single Shape.
+// Each triangle in the STL is converted to a face by OCCT.
+//
+// @param filename  Path to the .stl file.
+// @return          Pointer to a newly-allocated TopoDS_Shape on success,
+//                  or nullptr on failure.
+//
+Shape ccadcpp_read_stl(const char *filename)
+{
+    if (!filename) return nullptr;
+
+    try {
+        TopoDS_Shape shape;                // will hold the result
+        StlAPI_Reader reader;              // OCCT reader
+
+        // StlAPI_Reader::Read() automatically detects ASCII/Binary
+        if (!reader.Read(shape, filename))
+            return nullptr;               // file could not be read
+
+        // Wrap the shape in a pointer compatible with the wrapper API
+        return new TopoDS_Shape(shape);
+    } catch (...) {
+        // Any exception (e.g. bad allocation) is swallowed - we simply return nullptr
+        return nullptr;
+    }
+}
+
+/// Load an IGES file - identical logic to the STEP importer.
+Shape ccadcpp_read_iges(const char *filename)
+{
+    if (!filename) return nullptr;
+
+    try {
+        IGESControl_Reader reader;
+        IFSelect_ReturnStatus stat = reader.ReadFile(filename);
+        if (stat != IFSelect_RetDone) return nullptr;
+
+        reader.TransferRoots();
+        int n = reader.NbShapes();
+        if (n == 0) return nullptr;
+
+        if (n == 1) {
+            TopoDS_Shape shape = reader.OneShape();
+            return new TopoDS_Shape(shape);
+        }
+
+        TopoDS_Compound comp;
+        BRep_Builder builder;
+        builder.MakeCompound(comp);
+        for (int i = 1; i <= n; ++i)
+            builder.Add(comp, reader.Shape(i));
+
+        return new TopoDS_Shape(comp);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+
+//  Read an OBJ file and return an OCCT shape
+Shape ccadcpp_read_obj(const char *filename)
+{
+    if (!filename) return nullptr;
+
+    std::ifstream file(filename);
+    if (!file.is_open()) return nullptr;
+
+    /* ---------- 1. Parse the file ------------------------------------- */
+    std::vector<gp_Pnt> vertices;
+    std::vector<std::array<int,3>> triangles;
+
+    std::string line;
+    while (std::getline(file, line)) {
+        // ignore comments & empty lines
+        if (line.empty() || line[0] == '#') continue;
+
+        std::istringstream iss(line);
+        std::string prefix;
+        iss >> prefix;
+
+        if (prefix == "v") {                     // vertex
+            double x, y, z;
+            if (!(iss >> x >> y >> z)) continue;
+            vertices.emplace_back(x, y, z);
+        }
+        else if (prefix == "f") {                 // face
+            std::vector<int> idx;
+            std::string token;
+            while (iss >> token) {
+                size_t slash = token.find('/');
+                std::string idxStr = (slash == std::string::npos) ? token
+                                                                   : token.substr(0, slash);
+                int i = std::stoi(idxStr);
+
+                // OBJ indices are 1-based, negative indices count from the end
+                if (i < 0) i = static_cast<int>(vertices.size()) + i;
+                else       i -= 1;
+
+                if (i < 0 || i >= static_cast<int>(vertices.size())) continue;
+                idx.push_back(i);
+            }
+
+            if (idx.size() < 3) continue;        // malformed face
+
+            // triangulate polygons (fan)
+            for (size_t i = 1; i + 1 < idx.size(); ++i) {
+                triangles.push_back({idx[0], idx[i], idx[i+1]});
+            }
+        }
+    }
+
+    /* ---------- 2. Build the OCCT shape -------------------------------- */
+    BRep_Builder builder;
+    TopoDS_Compound compound;
+    builder.MakeCompound(compound);
+
+    for (const auto &tri : triangles) {
+        const gp_Pnt &p0 = vertices[tri[0]];
+        const gp_Pnt &p1 = vertices[tri[1]];
+        const gp_Pnt &p2 = vertices[tri[2]];
+
+        TopoDS_Edge e0 = BRepBuilderAPI_MakeEdge(p0, p1);
+        TopoDS_Edge e1 = BRepBuilderAPI_MakeEdge(p1, p2);
+        TopoDS_Edge e2 = BRepBuilderAPI_MakeEdge(p2, p0);
+
+        BRepBuilderAPI_MakeWire mkWire;
+        mkWire.Add(e0);
+        mkWire.Add(e1);
+        mkWire.Add(e2);
+        TopoDS_Wire wire = mkWire.Wire();
+
+        TopoDS_Face face = BRepBuilderAPI_MakeFace(wire);
+        builder.Add(compound, face);
+    }
+
+    return toShape(compound);   // caller owns the returned handle
 }

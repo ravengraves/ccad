@@ -14,12 +14,12 @@ CFLAGS := -Wall -Wextra -Wpedantic -fPIC -flto \
 CLIBS := -lTKernel -lTKMath -lTKPrim -lTKGeomBase -lTKGeomAlgo \
 	-lTKBRep -lTKTopAlgo -lTKOffset -lTKBool -lTKShHealing \
 	-lTKMesh -lTKSTEP -lTKSTEPAttr -lTKSTL -lTKIGES -lTKG3d \
-	-lTKBO -lstdc++ -lm
+	-lTKBO -lstdc++ -lTKXSBase -lm
 
 CEXE :=  -Wl,-gc-sections,-s $(CLIBS) -fuse-ld=$(LD)
 # -fuse-ld=lld
 
-LDFLAGS := -fuse-ld=$(LD)
+LDFLAGS := -fuse-ld=$(LD) $(CLIBS)
 # -static-libstdc++
 
 ARCH ?= $(shell arch)
@@ -49,6 +49,9 @@ build/ccad_c.o: ccad_c.cpp
 	$(CXX) -c $(CFLAGS) $^ -o $@
 
 build/test_box: test/test_box.c build/libccad.a
+	$(CC) -o $@ $^ -std=c11 $(CFLAGS) $(CEXE) 
+
+build/test_read: test/test_read.c build/libccad.a
 	$(CC) -o $@ $^ -std=c11 $(CFLAGS) $(CEXE) 
 
 build/test_loft: test/test_loft.c build/libccad.a
@@ -94,9 +97,10 @@ clean:
 	rm -f loft.stl
 	rm -f box.iges box.step box.stl box.obj
 
-check: build/test_basic build/test_box build/test_loft
+check: build/test_basic build/test_box build/test_loft build/test_read
 	./build/test_box
 	./build/test_loft
 	./build/test_basic
+	./build/test_read
 
 .PHONY: all clean check install uninstall format

@@ -1,9 +1,8 @@
 /*  test_box.c
  *
- *  Simple test program that uses the CCAD API to create a box
- *  and export it as an STL file.
+ *  Simple test program that uses the ccad API to create a box
+ *  and export it as several CAD file formats
  *
- *  The program will several box model files.
  */
 
 #include "ccad.h"

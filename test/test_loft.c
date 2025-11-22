@@ -1,9 +1,8 @@
 /*  test_loft.c
  *
- *  Simple test program that uses the CCAD API to create a box
+ *  Simple test program that uses the CCAD API to create a loft
  *  and export it as an STL file.
  *
- *  The program will several box model files.
  */
 #include "ccad.h"
 #include <stdio.h>

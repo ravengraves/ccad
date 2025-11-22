@@ -12,4 +12,9 @@ Version: 0.1
 Cflags: -I${includedir}
 
 # 2) Linker flags
-Libs: -L${libdir} -lccad -lTKernel -lTKMath -lTKPrim -lTKGeomBase -lTKGeomAlgo -lTKBRep -lTKTopAlgo -lTKOffset -lTKBool -lTKShHealing  -lTKMesh -lTKSTEP -lTKSTEPAttr -lTKSTL -lTKIGES -lTKG3d  -lTKBO -lstdc++ -lm
+Libs: -L${libdir} -lccad
+
+Libs.private: -lTKernel -lTKMath -lTKPrim -lTKGeomBase \
+	-lTKGeomAlgo -lTKBRep -lTKTopAlgo -lTKOffset -lTKBool \
+	-lTKShHealing  -lTKMesh -lTKSTEP -lTKSTEPAttr -lTKSTL \
+	-lTKIGES -lTKG3d  -lTKBO -lTKXSBase -lstdc++ -lm

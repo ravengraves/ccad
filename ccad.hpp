@@ -24,26 +24,26 @@ Shape ccadcpp_mirror(Shape s, double ax, double ay, double az,
 		      double ux, double uy, double uz);
 Shape ccadcpp_transform(Shape s, const double mat[16]);
 
-/* ---- boolean / set ops ---------------------------------------------- */
+/* ---- boolean / set ops --------------------------------------------- */
 Shape ccadcpp_union(Shape a, Shape b);
 Shape ccadcpp_difference(Shape a, Shape b);
 
-/* ---- extrude / sweep / revolve / loft -------------------------------- */
+/* ---- extrude / sweep / revolve / loft ------------------------------ */
 Shape ccadcpp_extrude(Shape shape2d, double ux, double uy, double uz);
 Shape ccadcpp_sweep(Shape profile, Shape path);
 Shape ccadcpp_revolve(Shape s, double ax, double ay, double az,
 		       double ux, double uy, double uz, double angle);
 Shape ccadcpp_loft(const Shape *shapes, size_t n, bool solid, bool ruled);
 
-/* ---- advanced primitives --------------------------------------------- */
+/* ---- advanced primitives ------------------------------------------- */
 Shape ccadcpp_quadratic_spline_wire(const double *pts, size_t npts);
 Shape ccadcpp_face_from_wire(Shape wire);
 
-/* ---- geometry cleanup ------------------------------------------------ */
+/* ---- geometry cleanup ---------------------------------------------- */
 Shape ccadcpp_simplify(const Shape s);
 Shape ccadcpp_simplify_to_solid(const Shape s);
 
-/* ---- analysis / diagnostics ------------------------------------------- */
+/* ---- analysis / diagnostics ---------------------------------------- */
 int ccadcpp_bounding_sphere(Shape s, double *x, double *y, double *z,
 			     double *r);
 double ccadcpp_volume(Shape s);
@@ -56,11 +56,17 @@ int ccadcpp_inertia(Shape s, double density,
 // 0 = Edge, 1 = Wire, 2 = Face, 3 = Solid, 4 = Other
 int ccadcpp_shape_type(Shape s);
 
-/* ---- mesh / export --------------------------------------------------- */
+/* ---- mesh / export / import ----------------------------------------- */
 int ccadcpp_write_step(Shape s, const char *filename);
 int ccadcpp_write_stl(Shape s, const char *filename, float resolution);
 int ccadcpp_write_iges(Shape s, const char *filename);
 int ccadcpp_write_obj(Shape s, const char *filename, float resolution);
+
+Shape ccadcpp_read_step(const char *filename);
+Shape ccadcpp_read_stl(const char *filename);
+Shape ccadcpp_read_iges(const char *filename);
+Shape ccadcpp_read_obj(const char *filename);
+
 
 /* ---- cleanup -------------------------------------------------------- */
 void ccadcpp_free(Shape s);

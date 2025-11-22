@@ -162,6 +162,8 @@ static inline std::string make_string(const char *s, int len) {
 	return std::string(s, len);
 }
 
+/// Write:
+
 int ccad_write_step(Shape s, const char *filename, int nlen) {
 	std::string fname = make_string(filename, nlen);
 	return ccadcpp_write_step(s, fname.c_str());
@@ -181,5 +183,28 @@ int ccad_write_obj(Shape s, const char *filename, int nlen, float resolution) {
 	std::string fname = make_string(filename, nlen);
 	return ccadcpp_write_obj(s, fname.c_str(), resolution);
 }
+
+/// Read:
+
+Shape ccad_read_step(const char *filename, int nlen) {
+	std::string fname = make_string(filename, nlen);
+	return ccadcpp_read_step(fname.c_str());
+}
+
+Shape ccad_read_stl(const char *filename, int nlen) {
+	std::string fname = make_string(filename, nlen);
+	return ccadcpp_read_stl(fname.c_str());
+}
+
+Shape ccad_read_iges(const char *filename, int nlen) {
+	std::string fname = make_string(filename, nlen);
+	return ccadcpp_read_iges(fname.c_str());
+}
+
+Shape ccad_read_obj(const char *filename, int nlen) {
+	std::string fname = make_string(filename, nlen);
+	return ccadcpp_read_obj(fname.c_str());
+}
+
 
 } //extern "C"--

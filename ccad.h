@@ -65,6 +65,11 @@ int ccad_write_stl(Shape s, const char *filename, int nlen, float resolution);
 int ccad_write_iges(Shape s, const char *filename, int nlen);
 int ccad_write_obj(Shape s, const char *filename, int nlen, float resolution);
 
+Shape ccad_read_step(const char *filename, int nlen);
+Shape ccad_read_stl(const char *filename, int nlen);
+Shape ccad_read_iges(const char *filename, int nlen);
+Shape ccad_read_obj(const char *filename, int nlen);
+
 /* ---- Memory management ------------------------------------------------- */
 void ccad_free(Shape s);
 
