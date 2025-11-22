@@ -1,7 +1,7 @@
-CXX := clang++
-CC = clang
-AR := llvm-ar
-LD=lld
+CXX := g++
+CC = gcc
+AR := ar
+LD := bfd
 PREFIX ?= /usr/local
 
 # TARGET
