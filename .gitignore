@@ -1,0 +1,6 @@
+build/
+*.iges
+*.obj
+*.step
+*.stl
+box
