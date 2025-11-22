@@ -7,9 +7,36 @@ It was created to enable me to easily make better CAD files using a parametric c
 I also hope to use it in FEM and topology optimization.
 
 ## Examples
+**Cube STL**
 ![3d golden cube rendered STL file](assets/cube.png "cube.stl")
+
+```c
+Shape box = ccad_box(0.0, 0.0, 0.0,
+	1.0, 1.0, 1.0);
+ccad_write_stl(box, "box.stl", -1, 0.1);
+```
+
+**Cube STEP**
 ![box STEP file](assets/box.png "box.png")
+
+```c
+Shape box = ccad_box(0.0, 0.0, 0.0,
+	1.0, 1.0, 1.0);
+ccad_write_step(box, "box.step", -1);
+```
+
+**Loft STL**
 ![loft STL file](assets/loft.png "loft.png")
+```c
+double r1 = 1.0, h = 4.0;
+	Shape circle = ccad_circle(0.0, 0.0, r1);
+Shape square = ccad_rectangle(0.0, 0.0, 1.0, 1.0);
+Shape square_z = ccad_translate(square, 0.0, 0.0, h);
+Shape square2_z = ccad_translate(square, 0.0, 0.0, -h);
+const Shape loft_shapes[3] = {square2_z, circle, square_z};
+Shape loft = ccad_loft(loft_shapes, 3, 1, 0);
+ccad_write_stl(loft, "loft.step", -1, 0.001);
+```
 
 ## Usage
 
