@@ -62,6 +62,12 @@ int ccadcpp_write_stl(Shape s, const char *filename, float resolution);
 int ccadcpp_write_iges(Shape s, const char *filename);
 int ccadcpp_write_obj(Shape s, const char *filename, float resolution);
 
+// Buffer-based export (for WASM)
+// Returns buffer size needed, or -1 on error
+int ccadcpp_stl_buffer_size(Shape s, float resolution);
+// Writes STL to pre-allocated buffer, returns actual bytes written or -1 on error
+int ccadcpp_write_stl_to_buffer(Shape s, char *buffer, int buffer_size, float resolution);
+
 Shape ccadcpp_read_step(const char *filename);
 Shape ccadcpp_read_stl(const char *filename);
 Shape ccadcpp_read_iges(const char *filename);

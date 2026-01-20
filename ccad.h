@@ -65,6 +65,10 @@ int ccad_write_stl(Shape s, const char *filename, int nlen, float resolution);
 int ccad_write_iges(Shape s, const char *filename, int nlen);
 int ccad_write_obj(Shape s, const char *filename, int nlen, float resolution);
 
+// Buffer-based export (for WASM) - no string length needed for buffer operations
+int ccad_stl_buffer_size(Shape s, float resolution);
+int ccad_write_stl_to_buffer(Shape s, char *buffer, int buffer_size, float resolution);
+
 Shape ccad_read_step(const char *filename, int nlen);
 Shape ccad_read_stl(const char *filename, int nlen);
 Shape ccad_read_iges(const char *filename, int nlen);

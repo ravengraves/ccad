@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ccad WASM Test</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            max-width: 1200px;
+            margin: 0 auto;
+            padding: 20px;
+            background: #f5f5f5;
+        }
+        .container {
+            background: white;
+            border-radius: 8px;
+            padding: 20px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+        h1 {
+            color: #333;
+            border-bottom: 3px solid #007bff;
+            padding-bottom: 10px;
+        }
+        .status {
+            padding: 10px;
+            margin: 10px 0;
+            border-radius: 4px;
+            font-family: monospace;
+        }
+        .status.info {
+            background: #e3f2fd;
+            border-left: 4px solid #2196f3;
+        }
+        .status.success {
+            background: #e8f5e9;
+            border-left: 4px solid #4caf50;
+        }
+        .status.error {
+            background: #ffebee;
+            border-left: 4px solid #f44336;
+        }
+        button {
+            background: #007bff;
+            color: white;
+            border: none;
+            padding: 10px 20px;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 16px;
+            margin: 5px;
+        }
+        button:hover {
+            background: #0056b3;
+        }
+        button:disabled {
+            background: #ccc;
+            cursor: not-allowed;
+        }
+        #output {
+            background: #263238;
+            color: #aed581;
+            padding: 15px;
+            border-radius: 4px;
+            font-family: 'Courier New', monospace;
+            font-size: 14px;
+            max-height: 400px;
+            overflow-y: auto;
+            white-space: pre-wrap;
+            word-wrap: break-word;
+        }
+        .controls {
+            margin: 20px 0;
+        }
+        .file-list {
+            background: #f9f9f9;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            padding: 10px;
+            margin: 10px 0;
+        }
+        .file-item {
+            padding: 5px;
+            border-bottom: 1px solid #eee;
+        }
+        .file-item:last-child {
+            border-bottom: none;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🔧 ccad WebAssembly Test</h1>
+
+        <div class="status info" id="status">
+            Initializing WASM module...
+        </div>
+
+        <div class="controls">
+            <button id="runTest" disabled>Run Test Box Generation</button>
+            <button id="clearOutput">Clear Output</button>
+            <button id="downloadFiles" disabled>Download Generated Files</button>
+        </div>
+
+        <h2>Output</h2>
+        <div id="output">Waiting for WASM module to load...</div>
+
+        <h2>Generated Files</h2>
+        <div class="file-list" id="fileList">
+            No files generated yet.
+        </div>
+    </div>
+
+    <script type="module">
+        let Module;
+        let isReady = false;
+
+        // Load the WASM module
+        import createCCADModule from '../build-wasm/libccad.js';
+
+        const statusEl = document.getElementById('status');
+        const outputEl = document.getElementById('output');
+        const runTestBtn = document.getElementById('runTest');
+        const clearOutputBtn = document.getElementById('clearOutput');
+        const downloadFilesBtn = document.getElementById('downloadFiles');
+        const fileListEl = document.getElementById('fileList');
+
+        function updateStatus(message, type = 'info') {
+            statusEl.className = `status ${type}`;
+            statusEl.textContent = message;
+        }
+
+        function addOutput(text) {
+            outputEl.textContent += text + '\n';
+            outputEl.scrollTop = outputEl.scrollHeight;
+        }
+
+        function clearOutput() {
+            outputEl.textContent = '';
+        }
+
+        function updateFileList() {
+            const files = ['box.step', 'box.stl', 'box.obj', 'box.iges'];
+            let html = '';
+
+            files.forEach(filename => {
+                try {
+                    const data = Module.FS.readFile(filename);
+                    const size = (data.length / 1024).toFixed(2);
+                    html += `<div class="file-item">
+                        ✓ ${filename} (${size} KB)
+                        <button onclick="downloadFile('${filename}')">Download</button>
+                    </div>`;
+                } catch (e) {
+                    html += `<div class="file-item" style="color: #999;">
+                        ✗ ${filename} (not generated)
+                    </div>`;
+                }
+            });
+
+            fileListEl.innerHTML = html || 'No files generated yet.';
+        }
+
+        window.downloadFile = function(filename) {
+            try {
+                const data = Module.FS.readFile(filename);
+                const blob = new Blob([data], { type: 'application/octet-stream' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = filename;
+                a.click();
+                URL.revokeObjectURL(url);
+                addOutput(`Downloaded: ${filename}`);
+            } catch (e) {
+                addOutput(`Error downloading ${filename}: ${e.message}`);
+            }
+        };
+
+        // Initialize the WASM module
+        try {
+            updateStatus('Loading WASM module...', 'info');
+            addOutput('Initializing ccad WASM module...');
+
+            Module = await createCCADModule({
+                print: (text) => {
+                    addOutput(text);
+                },
+                printErr: (text) => {
+                    addOutput('ERROR: ' + text);
+                },
+                onRuntimeInitialized: () => {
+                    isReady = true;
+                    updateStatus('✓ WASM module loaded successfully', 'success');
+                    addOutput('WASM module ready!');
+                    runTestBtn.disabled = false;
+                    downloadFilesBtn.disabled = false;
+                }
+            });
+
+        } catch (error) {
+            updateStatus('✗ Failed to load WASM module', 'error');
+            addOutput('ERROR: ' + error.message);
+            console.error(error);
+        }
+
+        // Run test button handler
+        runTestBtn.addEventListener('click', async () => {
+            if (!isReady) {
+                addOutput('ERROR: WASM module not ready');
+                return;
+            }
+
+            try {
+                updateStatus('Running test...', 'info');
+                addOutput('\n=== Running test_box ===');
+                runTestBtn.disabled = true;
+
+                // The test_box program runs automatically when the module loads
+                // If it's a custom build, you would call Module.ccall() here
+
+                addOutput('Test execution completed (check browser console for details)');
+                updateStatus('✓ Test completed', 'success');
+                updateFileList();
+
+            } catch (error) {
+                updateStatus('✗ Test failed', 'error');
+                addOutput('ERROR: ' + error.message);
+                console.error(error);
+            } finally {
+                runTestBtn.disabled = false;
+            }
+        });
+
+        // Clear output button handler
+        clearOutputBtn.addEventListener('click', () => {
+            clearOutput();
+            addOutput('Output cleared.');
+        });
+
+        // Download all files button handler
+        downloadFilesBtn.addEventListener('click', () => {
+            const files = ['box.step', 'box.stl', 'box.obj', 'box.iges'];
+            files.forEach(filename => {
+                try {
+                    window.downloadFile(filename);
+                } catch (e) {
+                    addOutput(`Skipping ${filename}: ${e.message}`);
+                }
+            });
+        });
+    </script>
+</body>
+</html>

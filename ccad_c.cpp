@@ -174,6 +174,15 @@ int ccad_write_stl(Shape s, const char *filename, int nlen, float resolution) {
 	return ccadcpp_write_stl(s, fname.c_str(), resolution);
 }
 
+// Buffer-based STL export (for WASM)
+int ccad_stl_buffer_size(Shape s, float resolution) {
+	return ccadcpp_stl_buffer_size(s, resolution);
+}
+
+int ccad_write_stl_to_buffer(Shape s, char *buffer, int buffer_size, float resolution) {
+	return ccadcpp_write_stl_to_buffer(s, buffer, buffer_size, resolution);
+}
+
 int ccad_write_iges(Shape s, const char *filename, int nlen) {
 	std::string fname = make_string(filename, nlen);
 	return ccadcpp_write_iges(s, fname.c_str());
