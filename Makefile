@@ -29,7 +29,7 @@ CFLAGS := -Wall -Wextra -Wpedantic -fPIC -flto \
 OCCT_LIBS := -lTKDESTEP -lTKDESTL -lTKDEIGES -lTKDEVRML -lTKRWMesh -lTKDE \
 	-lTKXCAF -lTKCAF -lTKLCAF -lTKCDF -lTKExpress \
 	-lTKXSBase -lTKV3d -lTKService \
-	-lTKBO -lTKBool -lTKShHealing -lTKOffset -lTKFillet -lTKFeat \
+	-lTKOffset -lTKFillet -lTKFeat -lTKBO -lTKBool -lTKShHealing \
 	-lTKMesh -lTKTopAlgo -lTKBRep -lTKGeomAlgo -lTKGeomBase \
 	-lTKG3d -lTKG2d -lTKPrim -lTKMath -lTKernel
 
@@ -61,6 +61,7 @@ endif
 EMSDK ?= $(HOME)/emsdk
 EMCMAKE := $(EMSDK)/upstream/emscripten/emcmake
 EMMAKE := $(EMSDK)/upstream/emscripten/emmake
+NODE := $(shell which node 2>/dev/null || echo $(EMSDK)/node/*/bin/node | head -1)
 
 .PHONY: all deps deps-wasm wasm wasm-quick clean clean-deps clean-wasm check install uninstall format help
 
@@ -265,7 +266,7 @@ check: $(BUILD_DIR)/test_basic $(BUILD_DIR)/test_box $(BUILD_DIR)/test_loft $(BU
 
 check-wasm: wasm
 	@echo "Running WASM test..."
-	node wasm/test.mjs
+	$(NODE) wasm/test.mjs
 	@echo "✓ WASM test passed"
 
 # ============================================================================
