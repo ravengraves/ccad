@@ -23,7 +23,7 @@ WASM_BUILD_DIR := build-wasm
 CFLAGS := -Wall -Wextra -Wpedantic -fPIC -flto \
           -ffunction-sections -fdata-sections \
           -fstack-protector-all -D_FORTIFY_SOURCE=3 \
-          -I . -Os -mtune=native
+          -I . -O3 -mtune=native
 
 # OCCT libraries needed by ccad
 OCCT_LIBS := -lTKDESTEP -lTKDESTL -lTKDEIGES -lTKDEVRML -lTKRWMesh -lTKDE \
@@ -128,8 +128,8 @@ $(OCCT_INSTALL)/lib/libTKernel.a:
 		-DCMAKE_BUILD_TYPE=Release \
 		-DBUILD_LIBRARY_TYPE=Static \
 		-DCMAKE_INSTALL_PREFIX=$(OCCT_INSTALL) \
-		-DCMAKE_CXX_FLAGS="-Os -flto -fomit-frame-pointer" \
-		-DCMAKE_C_FLAGS="-Os -flto -fomit-frame-pointer" \
+		-DCMAKE_CXX_FLAGS="-O3 -flto -fomit-frame-pointer" \
+		-DCMAKE_C_FLAGS="-O3 -flto -fomit-frame-pointer" \
 		-DCMAKE_AR=$$(which gcc-ar) \
 		-DCMAKE_RANLIB=$$(which gcc-ranlib) \
 		-DBUILD_MODULE_Draw=OFF \
@@ -241,27 +241,20 @@ wasm-quick: check-emsdk $(WASM_BUILD_DIR)/ccad.o $(WASM_BUILD_DIR)/ccad_c.o
 	@echo "✓ WASM rebuilt in ~2 minutes"
 
 # ============================================================================
-# Tests
+# Tests (link against pre-built .so — no LTO at test link time)
 # ============================================================================
 
-$(BUILD_DIR)/test_box: test/test_box.c $(BUILD_DIR)/libccad.a
-	$(CC) -o $@ $^ -std=c11 $(CFLAGS) $(CEXE)
+TEST_CFLAGS := -Wall -Wextra -Wpedantic -std=c11 -I. -O2
+TEST_LDFLAGS := -L$(BUILD_DIR) -lccad -Wl,-rpath,'$$ORIGIN' -lm
 
-$(BUILD_DIR)/test_read: test/test_read.c $(BUILD_DIR)/libccad.a
-	$(CC) -o $@ $^ -std=c11 $(CFLAGS) $(CEXE)
+TESTS := test_basic test_box test_loft test_read test_heal test_features test_implicit
 
-$(BUILD_DIR)/test_loft: test/test_loft.c $(BUILD_DIR)/libccad.a
-	$(CC) -o $@ $^ -std=c11 $(CFLAGS) $(CEXE)
+$(BUILD_DIR)/test_%: test/test_%.c $(BUILD_DIR)/libccad.so
+	$(CC) $(TEST_CFLAGS) -o $@ $< $(TEST_LDFLAGS)
 
-$(BUILD_DIR)/test_basic: test/test_basic.c $(BUILD_DIR)/libccad.a
-	$(CC) -o $@ $^ -std=c11 $(CFLAGS) $(CEXE)
-
-check: $(BUILD_DIR)/test_basic $(BUILD_DIR)/test_box $(BUILD_DIR)/test_loft $(BUILD_DIR)/test_read
+check: $(addprefix $(BUILD_DIR)/,$(TESTS))
 	@echo "Running native tests..."
-	./$(BUILD_DIR)/test_box
-	./$(BUILD_DIR)/test_loft
-	./$(BUILD_DIR)/test_basic
-	./$(BUILD_DIR)/test_read
+	@for t in $(TESTS); do ./$(BUILD_DIR)/$$t || exit 1; done
 	@echo "✓ All tests passed"
 
 check-wasm: wasm

@@ -7,6 +7,7 @@
 #include <cmath>
 #include <fstream>
 #include <iomanip>
+#include <unordered_map>
 #include <vector>
 #include <array>
 
@@ -39,6 +40,7 @@
 typedef NCollection_Sequence<TopoDS_Shape> TopTools_SequenceOfShape;
 
 // OCCT boolean operations
+#include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 
@@ -92,8 +94,24 @@ typedef NCollection_Array1<gp_Pnt> TColgp_Array1OfPnt;
 #include <ShapeAnalysis_FreeBounds.hxx>
 #include <ShapeFix_Shape.hxx>
 #include <ShapeFix_Solid.hxx>
+#include <ShapeFix_Shell.hxx>
+#include <ShapeFix_Face.hxx>
+#include <ShapeFix_Wire.hxx>
+#include <ShapeFix_Wireframe.hxx>
 #include <ShapeUpgrade_UnifySameDomain.hxx>
 #include <Standard_Boolean.hxx>
+
+// OCCT for queries, topology traversal, sections, offset/shell
+#include <BRepAdaptor_Curve.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <BRepExtrema_DistShapeShape.hxx>
+#include <BRepAlgoAPI_Section.hxx>
+#include <BRepOffsetAPI_MakeOffsetShape.hxx>
+#include <BRepOffsetAPI_MakeThickSolid.hxx>
+#include <IntCurvesFace_ShapeIntersector.hxx>
+#include <GCPnts_UniformAbscissa.hxx>
+#include <GCPnts_AbscissaPoint.hxx>
+#include <GeomAPI_PointsToBSpline.hxx>
 
 
 // ----------------------------------------------------------------
@@ -581,6 +599,15 @@ Shape ccadcpp_difference(Shape a, Shape b) {
 	} catch(...) { return nullptr; }
 }
 
+Shape ccadcpp_intersection(Shape a, Shape b) {
+	if(!a || !b) {
+		return nullptr;
+	}
+	try {
+		return toShape(BRepAlgoAPI_Common(fromShape(a), fromShape(b)).Shape());
+	} catch(...) { return nullptr; }
+}
+
 // ----------------------------------------------------------------
 // Splines & Advanced
 // ----------------------------------------------------------------
@@ -903,6 +930,332 @@ Shape ccadcpp_simplify(const Shape s) {
 }
 
 // ----------------------------------------------------------------
+// Validation
+// ----------------------------------------------------------------
+int ccadcpp_is_valid(Shape s) {
+	if(!s) return 0;
+	try {
+		const TopoDS_Shape &shape = fromShape(s);
+		if(shape.IsNull()) return 0;
+		BRepCheck_Analyzer checker(shape);
+		return checker.IsValid() ? 1 : 0;
+	} catch(...) {
+		return 0;
+	}
+}
+
+// ----------------------------------------------------------------
+// Robust Shape Repair (ccad_heal)
+// Multi-pass repair pipeline that handles:
+//   - Degenerate edges/wires
+//   - Gap closing (sewing with tolerance)
+//   - Face orientation fixing
+//   - Tolerance harmonization
+//   - Hole filling (planar + ruled caps)
+//   - Shell → solid promotion
+//   - Self-intersection avoidance
+// ----------------------------------------------------------------
+
+// Debug print macro - uncomment to enable repair diagnostics
+// #define HEAL_DEBUG
+#ifdef HEAL_DEBUG
+#define HEAL_LOG(fmt, ...) fprintf(stderr, "  [heal] " fmt "\n", ##__VA_ARGS__)
+#else
+#define HEAL_LOG(fmt, ...) ((void)0)
+#endif
+
+static int CountShapeType(const TopoDS_Shape &s, TopAbs_ShapeEnum type) {
+	int count = 0;
+	for(TopExp_Explorer ex(s, type); ex.More(); ex.Next()) count++;
+	return count;
+}
+
+Shape ccadcpp_heal(Shape s) {
+	if(!s) return nullptr;
+
+	try {
+		TopoDS_Shape shape = fromShape(s);
+		if(shape.IsNull()) return nullptr;
+
+		// Check if already a valid solid - fast path
+		{
+			BRepCheck_Analyzer checker(shape);
+			if(checker.IsValid()) {
+				bool hasSolid = false;
+				for(TopExp_Explorer ex(shape, TopAbs_SOLID); ex.More(); ex.Next()) {
+					hasSolid = true;
+					break;
+				}
+				if(hasSolid) {
+					HEAL_LOG("pass 0: already valid solid, fast path");
+					return toShape(shape);
+				}
+			}
+		}
+
+		HEAL_LOG("input: %d faces, %d edges, %d vertices, type=%d",
+			CountShapeType(shape, TopAbs_FACE),
+			CountShapeType(shape, TopAbs_EDGE),
+			CountShapeType(shape, TopAbs_VERTEX),
+			(int)shape.ShapeType());
+
+		// ---- Pass 1: Fix wireframe (remove small edges, fix gaps) ----
+		HEAL_LOG("pass 1: wireframe fix");
+		try {
+			ShapeFix_Wireframe wfFixer(shape);
+			wfFixer.SetPrecision(1.0e-4);
+			wfFixer.FixSmallEdges();
+			wfFixer.FixWireGaps();
+			shape = wfFixer.Shape();
+			HEAL_LOG("  wireframe fix done: %d faces", CountShapeType(shape, TopAbs_FACE));
+		} catch(...) {
+			HEAL_LOG("  wireframe fix failed, continuing");
+		}
+
+		// ---- Pass 2: General shape fix (wires, faces, shells) ----
+		HEAL_LOG("pass 2: ShapeFix_Shape");
+		try {
+			ShapeFix_Shape fixer(shape);
+			fixer.SetPrecision(1.0e-4);
+			fixer.SetMaxTolerance(1.0e-2);
+			fixer.SetMinTolerance(1.0e-7);
+			fixer.FixWireTool()->FixReorderMode() = 1;
+			fixer.FixWireTool()->FixConnectedMode() = 1;
+			fixer.FixWireTool()->ClosedWireMode() = 1;
+			fixer.FixWireTool()->FixDegeneratedMode() = 1;
+			fixer.FixWireTool()->FixSelfIntersectionMode() = 1;
+			fixer.FixFaceTool()->FixOrientationMode() = 1;
+			fixer.FixFaceTool()->FixWireMode() = 1;
+			fixer.FixShellTool()->FixOrientationMode() = 1;
+			fixer.Perform();
+			shape = fixer.Shape();
+			HEAL_LOG("  shape fix done: %d faces", CountShapeType(shape, TopAbs_FACE));
+		} catch(...) {
+			HEAL_LOG("  ShapeFix_Shape failed, continuing");
+		}
+
+		// ---- Pass 3: Sewing (close gaps between faces) ----
+		HEAL_LOG("pass 3: sewing");
+		TopoDS_Shape sewedShape = shape;
+		try {
+			BRepBuilderAPI_Sewing sewer(1.0e-3);
+			sewer.SetNonManifoldMode(false);
+			sewer.SetFloatingEdgesMode(true);
+			sewer.Add(shape);
+			sewer.Perform();
+			sewedShape = sewer.SewedShape();
+			HEAL_LOG("  sewing done: %d faces, %d shells",
+				CountShapeType(sewedShape, TopAbs_FACE),
+				CountShapeType(sewedShape, TopAbs_SHELL));
+		} catch(...) {
+			HEAL_LOG("  sewing failed, using pre-sew shape");
+			sewedShape = shape;
+		}
+
+		// ---- Pass 4: Hole filling ----
+		HEAL_LOG("pass 4: hole filling");
+		bool capsAdded = false;
+		BRepBuilderAPI_Sewing holeSewer(1.0e-3);
+		holeSewer.Add(sewedShape);
+
+		try {
+			ShapeAnalysis_FreeBounds freeBounds(sewedShape, 1.0e-3);
+			const TopoDS_Compound &closedWires = freeBounds.GetClosedWires();
+			int holeCount = 0;
+
+			for(TopExp_Explorer wireExp(closedWires, TopAbs_WIRE); wireExp.More(); wireExp.Next()) {
+				TopoDS_Wire wire = TopoDS::Wire(wireExp.Current());
+				holeCount++;
+
+				if(!IsWireSafe(wire)) {
+					HEAL_LOG("  hole %d: wire not safe, skipping", holeCount);
+					continue;
+				}
+
+				// Try planar cap first
+				TopoDS_Shape cap;
+				try {
+					BRepBuilderAPI_FindPlane planeFinder(wire, 1.0e-3);
+					if(planeFinder.Found()) {
+						BRepBuilderAPI_MakeFace mkFace(planeFinder.Plane(), wire);
+						if(mkFace.IsDone() && IsShapeValid(mkFace.Face())) {
+							cap = mkFace.Face();
+							HEAL_LOG("  hole %d: planar cap", holeCount);
+						}
+					}
+				} catch(...) {}
+
+				// Fallback: ruled cap (loft wire to centroid)
+				if(cap.IsNull()) {
+					try {
+						GProp_GProps props;
+						BRepGProp::LinearProperties(wire, props);
+						gp_Pnt centroid = props.CentreOfMass();
+						TopoDS_Vertex vCenter = BRepBuilderAPI_MakeVertex(centroid).Vertex();
+
+						BRepOffsetAPI_ThruSections lofter(false, true, 1.0e-3);
+						lofter.AddWire(wire);
+						lofter.AddVertex(vCenter);
+						lofter.Build();
+						if(lofter.IsDone()) {
+							TopoDS_Shape loftResult = lofter.Shape();
+							if(!loftResult.IsNull() && IsShapeValid(loftResult)) {
+								cap = loftResult;
+								HEAL_LOG("  hole %d: ruled cap", holeCount);
+							}
+						}
+					} catch(...) {
+						HEAL_LOG("  hole %d: cap failed", holeCount);
+					}
+				}
+
+				if(!cap.IsNull()) {
+					holeSewer.Add(cap);
+					capsAdded = true;
+				}
+			}
+			HEAL_LOG("  found %d holes, capped %s", holeCount,
+				capsAdded ? "some" : "none");
+		} catch(...) {
+			HEAL_LOG("  hole analysis failed");
+		}
+
+		// Re-sew if caps were added
+		if(capsAdded) {
+			try {
+				holeSewer.Perform();
+				sewedShape = holeSewer.SewedShape();
+				HEAL_LOG("  re-sew after capping: %d faces",
+					CountShapeType(sewedShape, TopAbs_FACE));
+			} catch(...) {
+				HEAL_LOG("  re-sew failed");
+			}
+		}
+
+		// ---- Pass 5: Shell → Solid promotion ----
+		HEAL_LOG("pass 5: make solid");
+		TopoDS_Shape resultShape = sewedShape;
+
+		{
+			TopoDS_Compound resultComp;
+			BRep_Builder builder;
+			builder.MakeCompound(resultComp);
+			bool foundSolid = false;
+
+			// First check if we already have solids
+			for(TopExp_Explorer ex(sewedShape, TopAbs_SOLID); ex.More(); ex.Next()) {
+				builder.Add(resultComp, ex.Current());
+				foundSolid = true;
+			}
+
+			if(!foundSolid) {
+				// Promote shells to solids
+				for(TopExp_Explorer shellExp(sewedShape, TopAbs_SHELL); shellExp.More(); shellExp.Next()) {
+					TopoDS_Shell sh = TopoDS::Shell(shellExp.Current());
+					try {
+						// Fix shell orientation first
+						ShapeFix_Shell shellFixer(sh);
+						shellFixer.Perform();
+						sh = shellFixer.Shell();
+
+						BRepBuilderAPI_MakeSolid mkSolid(sh);
+						if(mkSolid.IsDone()) {
+							TopoDS_Solid rawSolid = mkSolid.Solid();
+
+							// Fix solid orientation (ensure positive volume)
+							ShapeFix_Solid solidFixer(rawSolid);
+							solidFixer.Perform();
+							TopoDS_Shape fixedShape = solidFixer.Solid();
+							TopoDS_Solid fixedSolid = TopoDS::Solid(fixedShape);
+
+							// Verify volume is positive
+							GProp_GProps gprops;
+							BRepGProp::VolumeProperties(fixedSolid, gprops);
+							if(gprops.Mass() > 0) {
+								builder.Add(resultComp, fixedSolid);
+								foundSolid = true;
+								HEAL_LOG("  promoted shell to solid (vol=%.4f)", gprops.Mass());
+							} else {
+								HEAL_LOG("  shell produced negative volume, reversing");
+								fixedSolid.Reverse();
+								GProp_GProps gprops2;
+								BRepGProp::VolumeProperties(fixedSolid, gprops2);
+								if(gprops2.Mass() > 0) {
+									builder.Add(resultComp, fixedSolid);
+									foundSolid = true;
+								}
+							}
+						}
+					} catch(...) {
+						HEAL_LOG("  shell→solid promotion failed for one shell");
+					}
+				}
+			}
+
+			if(foundSolid) {
+				// If only one solid, unwrap from compound
+				int solidCount = CountShapeType(resultComp, TopAbs_SOLID);
+				if(solidCount == 1) {
+					TopExp_Explorer ex(resultComp, TopAbs_SOLID);
+					resultShape = ex.Current();
+				} else {
+					resultShape = resultComp;
+				}
+				HEAL_LOG("  result: %d solid(s)", solidCount);
+			} else {
+				HEAL_LOG("  no solids produced, returning sewn shape");
+				resultShape = sewedShape;
+			}
+		}
+
+		// ---- Pass 6: Final fix + unify same-domain faces ----
+		HEAL_LOG("pass 6: final fix + unify");
+		try {
+			ShapeFix_Shape finalFixer(resultShape);
+			finalFixer.SetPrecision(1.0e-4);
+			finalFixer.Perform();
+			resultShape = finalFixer.Shape();
+		} catch(...) {
+			HEAL_LOG("  final fix failed");
+		}
+
+		try {
+			BRepCheck_Analyzer preCheck(resultShape);
+			if(preCheck.IsValid()) {
+				ShapeUpgrade_UnifySameDomain unifier(resultShape, true, true, false);
+				unifier.AllowInternalEdges(true);
+				unifier.Build();
+				resultShape = unifier.Shape();
+				HEAL_LOG("  unified same-domain faces");
+			} else {
+				HEAL_LOG("  skipping unify (shape not valid for unifier)");
+			}
+		} catch(...) {
+			HEAL_LOG("  unify failed, using pre-unify result");
+		}
+
+		// ---- Final validation ----
+		{
+			BRepCheck_Analyzer finalCheck(resultShape);
+			HEAL_LOG("final: valid=%s, %d faces, %d edges, type=%d",
+				finalCheck.IsValid() ? "yes" : "no",
+				CountShapeType(resultShape, TopAbs_FACE),
+				CountShapeType(resultShape, TopAbs_EDGE),
+				(int)resultShape.ShapeType());
+		}
+
+		return toShape(resultShape);
+
+	} catch(Standard_Failure const &e) {
+		HEAL_LOG("OCCT exception: %s", e.GetMessageString());
+		return nullptr;
+	} catch(...) {
+		HEAL_LOG("unknown exception");
+		return nullptr;
+	}
+}
+
+// ----------------------------------------------------------------
 // Analysis
 // ----------------------------------------------------------------
 int ccadcpp_bounding_sphere(Shape s, double *x, double *y, double *z, double *r) {
@@ -942,14 +1295,84 @@ int ccadcpp_bounding_sphere(Shape s, double *x, double *y, double *z, double *r)
 	} catch(...) { return -1; }
 }
 
+// Mesh-based volume via divergence theorem: V = (1/6) * Σ v0 · (v1 × v2)
+static double MeshVolume(const TopoDS_Shape &shape) {
+	double vol = 0.0;
+	for(TopExp_Explorer faceExp(shape, TopAbs_FACE); faceExp.More(); faceExp.Next()) {
+		const TopoDS_Face &face = TopoDS::Face(faceExp.Current());
+		TopLoc_Location loc;
+		Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(face, loc);
+		if(tri.IsNull()) continue;
+
+		gp_Trsf trsf = loc.IsIdentity() ? gp_Trsf() : loc.Transformation();
+		bool reversed = (face.Orientation() == TopAbs_REVERSED);
+
+		for(int i = 1; i <= tri->NbTriangles(); i++) {
+			int n1, n2, n3;
+			tri->Triangle(i).Get(n1, n2, n3);
+			if(reversed) std::swap(n2, n3);
+
+			gp_Pnt p0 = tri->Node(n1).Transformed(trsf);
+			gp_Pnt p1 = tri->Node(n2).Transformed(trsf);
+			gp_Pnt p2 = tri->Node(n3).Transformed(trsf);
+
+			// Signed volume of tetrahedron formed with origin
+			vol += p0.X() * (p1.Y()*p2.Z() - p2.Y()*p1.Z())
+			     + p1.X() * (p2.Y()*p0.Z() - p0.Y()*p2.Z())
+			     + p2.X() * (p0.Y()*p1.Z() - p1.Y()*p0.Z());
+		}
+	}
+	return fabs(vol) / 6.0;
+}
+
+// Mesh-based surface area: Σ 0.5 * ||(v1-v0) × (v2-v0)||
+static double MeshArea(const TopoDS_Shape &shape) {
+	double area = 0.0;
+	for(TopExp_Explorer faceExp(shape, TopAbs_FACE); faceExp.More(); faceExp.Next()) {
+		const TopoDS_Face &face = TopoDS::Face(faceExp.Current());
+		TopLoc_Location loc;
+		Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(face, loc);
+		if(tri.IsNull()) continue;
+
+		gp_Trsf trsf = loc.IsIdentity() ? gp_Trsf() : loc.Transformation();
+
+		for(int i = 1; i <= tri->NbTriangles(); i++) {
+			int n1, n2, n3;
+			tri->Triangle(i).Get(n1, n2, n3);
+
+			gp_Pnt p0 = tri->Node(n1).Transformed(trsf);
+			gp_Pnt p1 = tri->Node(n2).Transformed(trsf);
+			gp_Pnt p2 = tri->Node(n3).Transformed(trsf);
+
+			gp_Vec v1(p0, p1), v2(p0, p2);
+			area += 0.5 * v1.Crossed(v2).Magnitude();
+		}
+	}
+	return area;
+}
+
+// Check if a shape has real geometry or is mesh-only
+static bool IsMeshOnly(const TopoDS_Shape &shape) {
+	for(TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
+		const TopoDS_Face &face = TopoDS::Face(ex.Current());
+		Handle(Geom_Surface) surf = BRep_Tool::Surface(face);
+		if(!surf.IsNull()) return false; // has real geometry
+	}
+	return true;
+}
+
 double ccadcpp_volume(Shape s) {
 	if(!s) {
 		return 0.0;
 	}
 	try {
+		const TopoDS_Shape &shape = fromShape(s);
+		if(IsMeshOnly(shape)) {
+			return MeshVolume(shape);
+		}
 		GProp_GProps props;
-		BRepGProp::VolumeProperties(fromShape(s), props);
-		return props.Mass(); // Mass = Volume when density is 1 (default)
+		BRepGProp::VolumeProperties(shape, props);
+		return props.Mass();
 	} catch(...) { return 0.0; }
 }
 
@@ -958,9 +1381,13 @@ double ccadcpp_surface_area(Shape s) {
 		return 0.0;
 	}
 	try {
+		const TopoDS_Shape &shape = fromShape(s);
+		if(IsMeshOnly(shape)) {
+			return MeshArea(shape);
+		}
 		GProp_GProps props;
-		BRepGProp::SurfaceProperties(fromShape(s), props);
-		return props.Mass(); // Mass = Area for surface props
+		BRepGProp::SurfaceProperties(shape, props);
+		return props.Mass();
 	} catch(...) { return 0.0; }
 }
 
@@ -1503,4 +1930,1042 @@ Shape ccadcpp_read_obj(const char *filename)
     }
 
     return toShape(compound);   // caller owns the returned handle
+}
+
+// ================================================================
+// Point / Normal / Ray Queries
+// ================================================================
+
+int ccadcpp_closest_point(Shape shape, double px, double py, double pz,
+                          double *ox, double *oy, double *oz, double *dist) {
+	if(!shape || !ox || !oy || !oz) return -1;
+	try {
+		TopoDS_Vertex v = BRepBuilderAPI_MakeVertex(gp_Pnt(px, py, pz)).Vertex();
+		BRepExtrema_DistShapeShape dss(v, fromShape(shape));
+		if(!dss.IsDone() || dss.NbSolution() == 0) return -1;
+
+		gp_Pnt closest = dss.PointOnShape2(1);
+		*ox = closest.X();
+		*oy = closest.Y();
+		*oz = closest.Z();
+		if(dist) *dist = dss.Value();
+		return 0;
+	} catch(...) { return -1; }
+}
+
+int ccadcpp_ray_cast(Shape shape,
+                     double ox, double oy, double oz,
+                     double dx, double dy, double dz,
+                     double *hx, double *hy, double *hz, double *dist) {
+	if(!shape || !hx || !hy || !hz) return -1;
+	try {
+		gp_Lin ray(gp_Pnt(ox, oy, oz), gp_Dir(dx, dy, dz));
+		IntCurvesFace_ShapeIntersector intersector;
+		intersector.Load(fromShape(shape), Precision::Confusion());
+		intersector.Perform(ray, 0.0, RealLast());
+
+		if(intersector.NbPnt() == 0) return 0; // no hit, return 0 hits
+
+		// Find the closest hit
+		double minDist = RealLast();
+		gp_Pnt bestPt;
+		for(int i = 1; i <= intersector.NbPnt(); i++) {
+			double d = intersector.WParameter(i);
+			if(d > 0 && d < minDist) {
+				minDist = d;
+				bestPt = intersector.Pnt(i);
+			}
+		}
+		if(minDist >= RealLast()) return 0; // all hits behind ray
+
+		*hx = bestPt.X();
+		*hy = bestPt.Y();
+		*hz = bestPt.Z();
+		if(dist) *dist = minDist;
+		return intersector.NbPnt();
+	} catch(...) { return -1; }
+}
+
+int ccadcpp_surface_normal(Shape face_shape, double u, double v,
+                           double *nx, double *ny, double *nz) {
+	if(!face_shape || !nx || !ny || !nz) return -1;
+	try {
+		const TopoDS_Shape &s = fromShape(face_shape);
+		if(s.ShapeType() != TopAbs_FACE) return -1;
+
+		BRepAdaptor_Surface surf(TopoDS::Face(s));
+		gp_Pnt pt;
+		gp_Vec d1u, d1v;
+		surf.D1(u, v, pt, d1u, d1v);
+		gp_Vec normal = d1u.Crossed(d1v);
+		if(normal.Magnitude() < Precision::Confusion()) return -1;
+		normal.Normalize();
+
+		// Respect face orientation
+		if(s.Orientation() == TopAbs_REVERSED) normal.Reverse();
+
+		*nx = normal.X();
+		*ny = normal.Y();
+		*nz = normal.Z();
+		return 0;
+	} catch(...) { return -1; }
+}
+
+// ================================================================
+// Topology Traversal
+// ================================================================
+
+int ccadcpp_num_faces(Shape s) {
+	if(!s) return 0;
+	return CountShapeType(fromShape(s), TopAbs_FACE);
+}
+
+Shape ccadcpp_get_face(Shape s, int index) {
+	if(!s || index < 0) return nullptr;
+	try {
+		int i = 0;
+		for(TopExp_Explorer ex(fromShape(s), TopAbs_FACE); ex.More(); ex.Next(), i++) {
+			if(i == index) return toShape(ex.Current());
+		}
+		return nullptr;
+	} catch(...) { return nullptr; }
+}
+
+int ccadcpp_num_edges(Shape s) {
+	if(!s) return 0;
+	return CountShapeType(fromShape(s), TopAbs_EDGE);
+}
+
+Shape ccadcpp_get_edge(Shape s, int index) {
+	if(!s || index < 0) return nullptr;
+	try {
+		int i = 0;
+		for(TopExp_Explorer ex(fromShape(s), TopAbs_EDGE); ex.More(); ex.Next(), i++) {
+			if(i == index) return toShape(ex.Current());
+		}
+		return nullptr;
+	} catch(...) { return nullptr; }
+}
+
+int ccadcpp_num_vertices(Shape s) {
+	if(!s) return 0;
+	return CountShapeType(fromShape(s), TopAbs_VERTEX);
+}
+
+int ccadcpp_get_vertex(Shape s, int index, double *x, double *y, double *z) {
+	if(!s || index < 0 || !x || !y || !z) return -1;
+	try {
+		int i = 0;
+		for(TopExp_Explorer ex(fromShape(s), TopAbs_VERTEX); ex.More(); ex.Next(), i++) {
+			if(i == index) {
+				gp_Pnt pt = BRep_Tool::Pnt(TopoDS::Vertex(ex.Current()));
+				*x = pt.X(); *y = pt.Y(); *z = pt.Z();
+				return 0;
+			}
+		}
+		return -1;
+	} catch(...) { return -1; }
+}
+
+// Sample N evenly-spaced points along an edge
+int ccadcpp_edge_points(Shape edge_shape, int npts, double *out_xyz) {
+	if(!edge_shape || npts < 2 || !out_xyz) return -1;
+	try {
+		const TopoDS_Shape &s = fromShape(edge_shape);
+		if(s.ShapeType() != TopAbs_EDGE) return -1;
+
+		BRepAdaptor_Curve curve(TopoDS::Edge(s));
+		double len = GCPnts_AbscissaPoint::Length(curve);
+		if(len < Precision::Confusion()) return -1;
+
+		GCPnts_UniformAbscissa sampler(curve, npts);
+		if(!sampler.IsDone()) return -1;
+
+		int actual = sampler.NbPoints();
+		for(int i = 1; i <= actual && i <= npts; i++) {
+			gp_Pnt pt = curve.Value(sampler.Parameter(i));
+			out_xyz[(i-1)*3 + 0] = pt.X();
+			out_xyz[(i-1)*3 + 1] = pt.Y();
+			out_xyz[(i-1)*3 + 2] = pt.Z();
+		}
+		return actual < npts ? actual : npts;
+	} catch(...) { return -1; }
+}
+
+// Sample NxM grid of points on a face
+int ccadcpp_face_points(Shape face_shape, int nu, int nv, double *out_xyz) {
+	if(!face_shape || nu < 2 || nv < 2 || !out_xyz) return -1;
+	try {
+		const TopoDS_Shape &s = fromShape(face_shape);
+		if(s.ShapeType() != TopAbs_FACE) return -1;
+
+		BRepAdaptor_Surface surf(TopoDS::Face(s));
+		double u0 = surf.FirstUParameter();
+		double u1 = surf.LastUParameter();
+		double v0 = surf.FirstVParameter();
+		double v1 = surf.LastVParameter();
+
+		int idx = 0;
+		for(int iv = 0; iv < nv; iv++) {
+			double v = v0 + (v1 - v0) * iv / (nv - 1);
+			for(int iu = 0; iu < nu; iu++) {
+				double u = u0 + (u1 - u0) * iu / (nu - 1);
+				gp_Pnt pt = surf.Value(u, v);
+				out_xyz[idx++] = pt.X();
+				out_xyz[idx++] = pt.Y();
+				out_xyz[idx++] = pt.Z();
+			}
+		}
+		return nu * nv;
+	} catch(...) { return -1; }
+}
+
+// ================================================================
+// Section, Offset, Shell
+// ================================================================
+
+Shape ccadcpp_section(Shape s, double px, double py, double pz,
+                      double nx, double ny, double nz) {
+	if(!s) return nullptr;
+	try {
+		gp_Pln plane(gp_Pnt(px, py, pz), gp_Dir(nx, ny, nz));
+		BRepAlgoAPI_Section section(fromShape(s), plane);
+		section.Build();
+		if(!section.IsDone()) return nullptr;
+		return toShape(section.Shape());
+	} catch(...) { return nullptr; }
+}
+
+Shape ccadcpp_offset(Shape s, double distance) {
+	if(!s) return nullptr;
+	try {
+		BRepOffsetAPI_MakeOffsetShape offsetter;
+		offsetter.PerformByJoin(fromShape(s), distance, 1.0e-3);
+		if(!offsetter.IsDone()) return nullptr;
+		return toShape(offsetter.Shape());
+	} catch(...) { return nullptr; }
+}
+
+Shape ccadcpp_shell(Shape s, double thickness) {
+	if(!s) return nullptr;
+	try {
+		// Shell by offsetting all faces inward (no face removal)
+		NCollection_List<TopoDS_Shape> facesToRemove; // empty = shell all faces
+		BRepOffsetAPI_MakeThickSolid hollower;
+		hollower.MakeThickSolidByJoin(fromShape(s), facesToRemove,
+		                              -thickness, 1.0e-3);
+		if(!hollower.IsDone()) return nullptr;
+		return toShape(hollower.Shape());
+	} catch(...) { return nullptr; }
+}
+
+// ================================================================
+// Generalized Spline
+// ================================================================
+
+Shape ccadcpp_spline_wire(const double *pts, size_t npts, int order) {
+	if(!pts || npts < 2 || order < 1) return nullptr;
+	try {
+		TColgp_Array1OfPnt points(1, (int)npts);
+		for(size_t i = 0; i < npts; i++) {
+			points.SetValue((int)i + 1,
+				gp_Pnt(pts[i*3], pts[i*3+1], pts[i*3+2]));
+		}
+
+		// Clamp order to valid range
+		int degree = order;
+		if(degree > (int)npts - 1) degree = (int)npts - 1;
+		if(degree < 1) degree = 1;
+		if(degree > 10) degree = 10;
+
+		GeomAPI_PointsToBSpline fitter(points, degree, degree);
+		if(!fitter.IsDone()) return nullptr;
+
+		Handle(Geom_BSplineCurve) curve = fitter.Curve();
+		TopoDS_Edge edge = BRepBuilderAPI_MakeEdge(curve);
+		BRepBuilderAPI_MakeWire mkWire(edge);
+		return toShape(mkWire.Wire());
+	} catch(...) { return nullptr; }
+}
+
+// ================================================================
+// Triangle Extraction (raw mesh buffer)
+// ================================================================
+
+int ccadcpp_get_triangles(Shape s, float resolution,
+                          float *verts, int *indices,
+                          int max_tris, int *out_nverts, int *out_ntris) {
+	if(!s) return -1;
+	try {
+		const TopoDS_Shape &shape = fromShape(s);
+
+		// Tessellate
+		BRepMesh_IncrementalMesh mesher(shape, (double)resolution);
+		mesher.Perform();
+
+		// First pass: count totals
+		int totalVerts = 0;
+		int totalTris = 0;
+		for(TopExp_Explorer faceExp(shape, TopAbs_FACE); faceExp.More(); faceExp.Next()) {
+			TopoDS_Face face = TopoDS::Face(faceExp.Current());
+			TopLoc_Location loc;
+			Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(face, loc);
+			if(tri.IsNull()) continue;
+			totalVerts += tri->NbNodes();
+			totalTris += tri->NbTriangles();
+		}
+
+		if(out_nverts) *out_nverts = totalVerts;
+		if(out_ntris) *out_ntris = totalTris;
+
+		// If caller just wants counts, return early
+		if(!verts && !indices) return 0;
+		if(totalTris > max_tris) return -2; // buffer too small
+
+		// Second pass: extract data
+		int vertOffset = 0;
+		int triIdx = 0;
+		for(TopExp_Explorer faceExp(shape, TopAbs_FACE); faceExp.More(); faceExp.Next()) {
+			TopoDS_Face face = TopoDS::Face(faceExp.Current());
+			TopLoc_Location loc;
+			Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(face, loc);
+			if(tri.IsNull()) continue;
+
+			gp_Trsf trsf = loc.IsIdentity() ? gp_Trsf() : loc.Transformation();
+			bool reversed = (face.Orientation() == TopAbs_REVERSED);
+
+			// Vertices
+			if(verts) {
+				for(int i = 1; i <= tri->NbNodes(); i++) {
+					gp_Pnt pt = tri->Node(i).Transformed(trsf);
+					verts[(vertOffset + i - 1) * 3 + 0] = (float)pt.X();
+					verts[(vertOffset + i - 1) * 3 + 1] = (float)pt.Y();
+					verts[(vertOffset + i - 1) * 3 + 2] = (float)pt.Z();
+				}
+			}
+
+			// Triangles (with vertex offset and winding order)
+			if(indices) {
+				for(int i = 1; i <= tri->NbTriangles(); i++) {
+					int n1, n2, n3;
+					tri->Triangle(i).Get(n1, n2, n3);
+					// 0-based indices with global offset
+					if(reversed) {
+						indices[triIdx * 3 + 0] = vertOffset + n1 - 1;
+						indices[triIdx * 3 + 1] = vertOffset + n3 - 1;
+						indices[triIdx * 3 + 2] = vertOffset + n2 - 1;
+					} else {
+						indices[triIdx * 3 + 0] = vertOffset + n1 - 1;
+						indices[triIdx * 3 + 1] = vertOffset + n2 - 1;
+						indices[triIdx * 3 + 2] = vertOffset + n3 - 1;
+					}
+					triIdx++;
+				}
+			}
+
+			vertOffset += tri->NbNodes();
+		}
+
+		return 0;
+	} catch(...) { return -1; }
+}
+
+// ================================================================
+// Compound / Explode
+// ================================================================
+
+Shape ccadcpp_compound(const Shape *shapes, size_t n) {
+	if(!shapes || n == 0) return nullptr;
+	try {
+		TopoDS_Compound comp;
+		BRep_Builder builder;
+		builder.MakeCompound(comp);
+		for(size_t i = 0; i < n; i++) {
+			if(shapes[i]) builder.Add(comp, fromShape(shapes[i]));
+		}
+		return toShape(comp);
+	} catch(...) { return nullptr; }
+}
+
+int ccadcpp_explode(Shape compound, Shape *out, size_t max_out) {
+	if(!compound || !out || max_out == 0) return -1;
+	try {
+		int count = 0;
+		for(TopoDS_Iterator it(fromShape(compound)); it.More(); it.Next()) {
+			if((size_t)count >= max_out) break;
+			out[count++] = toShape(it.Value());
+		}
+		return count;
+	} catch(...) { return -1; }
+}
+
+// ================================================================
+// Implicit Function Evaluation (Marching Cubes → B-Rep)
+// ================================================================
+//
+// Evaluates a user-supplied signed distance function on a uniform 3D grid,
+// extracts the iso-surface at f=0 using marching cubes, then converts the
+// triangle mesh to an OCCT B-Rep solid via sewing.
+//
+// The SDF grid evaluation loop is written for compiler auto-vectorization:
+// - Flat array layout, no pointer aliasing
+// - Simple index arithmetic
+// - No branches in the inner evaluation loop
+
+// Marching cubes edge table: for each of the 256 cube configurations,
+// a 12-bit mask indicating which edges are intersected.
+static const unsigned short mc_edge_table[256] = {
+	0x000, 0x109, 0x203, 0x30a, 0x406, 0x50f, 0x605, 0x70c,
+	0x80c, 0x905, 0xa0f, 0xb06, 0xc0a, 0xd03, 0xe09, 0xf00,
+	0x190, 0x099, 0x393, 0x29a, 0x596, 0x49f, 0x795, 0x69c,
+	0x99c, 0x895, 0xb9f, 0xa96, 0xd9a, 0xc93, 0xf99, 0xe90,
+	0x230, 0x339, 0x033, 0x13a, 0x636, 0x73f, 0x435, 0x53c,
+	0xa3c, 0xb35, 0x83f, 0x936, 0xe3a, 0xf33, 0xc39, 0xd30,
+	0x3a0, 0x2a9, 0x1a3, 0x0aa, 0x7a6, 0x6af, 0x5a5, 0x4ac,
+	0xbac, 0xaa5, 0x9af, 0x8a6, 0xfaa, 0xea3, 0xda9, 0xca0,
+	0x460, 0x569, 0x663, 0x76a, 0x066, 0x16f, 0x265, 0x36c,
+	0xc6c, 0xd65, 0xe6f, 0xf66, 0x86a, 0x963, 0xa69, 0xb60,
+	0x5f0, 0x4f9, 0x7f3, 0x6fa, 0x1f6, 0x0ff, 0x3f5, 0x2fc,
+	0xdfc, 0xcf5, 0xfff, 0xef6, 0x9fa, 0x8f3, 0xbf9, 0xaf0,
+	0x650, 0x759, 0x453, 0x55a, 0x256, 0x35f, 0x055, 0x15c,
+	0xe5c, 0xf55, 0xc5f, 0xd56, 0xa5a, 0xb53, 0x859, 0x950,
+	0x7c0, 0x6c9, 0x5c3, 0x4ca, 0x3c6, 0x2cf, 0x1c5, 0x0cc,
+	0xfcc, 0xec5, 0xdcf, 0xcc6, 0xbca, 0xac3, 0x9c9, 0x8c0,
+	0x8c0, 0x9c9, 0xac3, 0xbca, 0xcc6, 0xdcf, 0xec5, 0xfcc,
+	0x0cc, 0x1c5, 0x2cf, 0x3c6, 0x4ca, 0x5c3, 0x6c9, 0x7c0,
+	0x950, 0x859, 0xb53, 0xa5a, 0xd56, 0xc5f, 0xf55, 0xe5c,
+	0x15c, 0x055, 0x35f, 0x256, 0x55a, 0x453, 0x759, 0x650,
+	0xaf0, 0xbf9, 0x8f3, 0x9fa, 0xef6, 0xfff, 0xcf5, 0xdfc,
+	0x2fc, 0x3f5, 0x0ff, 0x1f6, 0x6fa, 0x7f3, 0x4f9, 0x5f0,
+	0xb60, 0xa69, 0x963, 0x86a, 0xf66, 0xe6f, 0xd65, 0xc6c,
+	0x36c, 0x265, 0x16f, 0x066, 0x76a, 0x663, 0x569, 0x460,
+	0xca0, 0xda9, 0xea3, 0xfaa, 0x8a6, 0x9af, 0xaa5, 0xbac,
+	0x4ac, 0x5a5, 0x6af, 0x7a6, 0x0aa, 0x1a3, 0x2a9, 0x3a0,
+	0xd30, 0xc39, 0xf33, 0xe3a, 0x936, 0x83f, 0xb35, 0xa3c,
+	0x53c, 0x435, 0x73f, 0x636, 0x13a, 0x033, 0x339, 0x230,
+	0xe90, 0xf99, 0xc93, 0xd9a, 0xa96, 0xb9f, 0x895, 0x99c,
+	0x69c, 0x795, 0x49f, 0x596, 0x29a, 0x393, 0x099, 0x190,
+	0xf00, 0xe09, 0xd03, 0xc0a, 0xb06, 0xa0f, 0x905, 0x80c,
+	0x70c, 0x605, 0x50f, 0x406, 0x30a, 0x203, 0x109, 0x000
+};
+
+// Marching cubes triangle table: for each of the 256 cube configurations,
+// up to 5 triangles (15 edge indices), terminated by -1.
+static const int mc_tri_table[256][16] = {
+	{-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{0,8,3,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{0,1,9,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{1,8,3,9,8,1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{1,2,10,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{0,8,3,1,2,10,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{9,2,10,0,2,9,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{2,8,3,2,10,8,10,9,8,-1,-1,-1,-1,-1,-1,-1},
+	{3,11,2,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{0,11,2,8,11,0,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{1,9,0,2,3,11,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{1,11,2,1,9,11,9,8,11,-1,-1,-1,-1,-1,-1,-1},
+	{3,10,1,11,10,3,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{0,10,1,0,8,10,8,11,10,-1,-1,-1,-1,-1,-1,-1},
+	{3,9,0,3,11,9,11,10,9,-1,-1,-1,-1,-1,-1,-1},
+	{9,8,10,10,8,11,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{4,7,8,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{4,3,0,7,3,4,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{0,1,9,8,4,7,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{4,1,9,4,7,1,7,3,1,-1,-1,-1,-1,-1,-1,-1},
+	{1,2,10,8,4,7,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{3,4,7,3,0,4,1,2,10,-1,-1,-1,-1,-1,-1,-1},
+	{9,2,10,9,0,2,8,4,7,-1,-1,-1,-1,-1,-1,-1},
+	{2,10,9,2,9,7,2,7,3,7,9,4,-1,-1,-1,-1},
+	{8,4,7,3,11,2,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{11,4,7,11,2,4,2,0,4,-1,-1,-1,-1,-1,-1,-1},
+	{9,0,1,8,4,7,2,3,11,-1,-1,-1,-1,-1,-1,-1},
+	{4,7,11,9,4,11,9,11,2,9,2,1,-1,-1,-1,-1},
+	{3,10,1,3,11,10,7,8,4,-1,-1,-1,-1,-1,-1,-1},
+	{1,11,10,1,4,11,1,0,4,7,11,4,-1,-1,-1,-1},
+	{4,7,8,9,0,11,9,11,10,11,0,3,-1,-1,-1,-1},
+	{4,7,11,4,11,9,9,11,10,-1,-1,-1,-1,-1,-1,-1},
+	{9,5,4,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{9,5,4,0,8,3,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{0,5,4,1,5,0,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{8,5,4,8,3,5,3,1,5,-1,-1,-1,-1,-1,-1,-1},
+	{1,2,10,9,5,4,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{3,0,8,1,2,10,4,9,5,-1,-1,-1,-1,-1,-1,-1},
+	{5,2,10,5,4,2,4,0,2,-1,-1,-1,-1,-1,-1,-1},
+	{2,10,5,3,2,5,3,5,4,3,4,8,-1,-1,-1,-1},
+	{9,5,4,2,3,11,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{0,11,2,0,8,11,4,9,5,-1,-1,-1,-1,-1,-1,-1},
+	{0,5,4,0,1,5,2,3,11,-1,-1,-1,-1,-1,-1,-1},
+	{2,1,5,2,5,8,2,8,11,4,8,5,-1,-1,-1,-1},
+	{10,3,11,10,1,3,9,5,4,-1,-1,-1,-1,-1,-1,-1},
+	{4,9,5,0,8,1,8,10,1,8,11,10,-1,-1,-1,-1},
+	{5,4,0,5,0,11,5,11,10,11,0,3,-1,-1,-1,-1},
+	{5,4,8,5,8,10,10,8,11,-1,-1,-1,-1,-1,-1,-1},
+	{9,7,8,5,7,9,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{9,3,0,9,5,3,5,7,3,-1,-1,-1,-1,-1,-1,-1},
+	{0,7,8,0,1,7,1,5,7,-1,-1,-1,-1,-1,-1,-1},
+	{1,5,3,3,5,7,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{9,7,8,9,5,7,10,1,2,-1,-1,-1,-1,-1,-1,-1},
+	{10,1,2,9,5,0,5,3,0,5,7,3,-1,-1,-1,-1},
+	{8,0,2,8,2,5,8,5,7,10,5,2,-1,-1,-1,-1},
+	{2,10,5,2,5,3,3,5,7,-1,-1,-1,-1,-1,-1,-1},
+	{7,9,5,7,8,9,3,11,2,-1,-1,-1,-1,-1,-1,-1},
+	{9,5,7,9,7,2,9,2,0,2,7,11,-1,-1,-1,-1},
+	{2,3,11,0,1,8,1,7,8,1,5,7,-1,-1,-1,-1},
+	{11,2,1,11,1,7,7,1,5,-1,-1,-1,-1,-1,-1,-1},
+	{9,5,8,8,5,7,10,1,3,10,3,11,-1,-1,-1,-1},
+	{5,7,0,5,0,9,7,11,0,1,0,10,11,10,0,-1},
+	{11,10,0,11,0,3,10,5,0,8,0,7,5,7,0,-1},
+	{11,10,5,7,11,5,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{10,6,5,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{0,8,3,5,10,6,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{9,0,1,5,10,6,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{1,8,3,1,9,8,5,10,6,-1,-1,-1,-1,-1,-1,-1},
+	{1,6,5,2,6,1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{1,6,5,1,2,6,3,0,8,-1,-1,-1,-1,-1,-1,-1},
+	{9,6,5,9,0,6,0,2,6,-1,-1,-1,-1,-1,-1,-1},
+	{5,9,8,5,8,2,5,2,6,3,2,8,-1,-1,-1,-1},
+	{2,3,11,10,6,5,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{11,0,8,11,2,0,10,6,5,-1,-1,-1,-1,-1,-1,-1},
+	{0,1,9,2,3,11,5,10,6,-1,-1,-1,-1,-1,-1,-1},
+	{5,10,6,1,9,2,9,11,2,9,8,11,-1,-1,-1,-1},
+	{6,3,11,6,5,3,5,1,3,-1,-1,-1,-1,-1,-1,-1},
+	{0,8,11,0,11,5,0,5,1,5,11,6,-1,-1,-1,-1},
+	{3,11,6,0,3,6,0,6,5,0,5,9,-1,-1,-1,-1},
+	{6,5,9,6,9,11,11,9,8,-1,-1,-1,-1,-1,-1,-1},
+	{5,10,6,4,7,8,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{4,3,0,4,7,3,6,5,10,-1,-1,-1,-1,-1,-1,-1},
+	{1,9,0,5,10,6,8,4,7,-1,-1,-1,-1,-1,-1,-1},
+	{10,6,5,1,9,7,1,7,3,7,9,4,-1,-1,-1,-1},
+	{6,1,2,6,5,1,4,7,8,-1,-1,-1,-1,-1,-1,-1},
+	{1,2,5,5,2,6,3,0,4,3,4,7,-1,-1,-1,-1},
+	{8,4,7,9,0,5,0,6,5,0,2,6,-1,-1,-1,-1},
+	{7,3,9,7,9,4,3,2,9,5,9,6,2,6,9,-1},
+	{3,11,2,7,8,4,10,6,5,-1,-1,-1,-1,-1,-1,-1},
+	{5,10,6,4,7,2,4,2,0,2,7,11,-1,-1,-1,-1},
+	{0,1,9,4,7,8,2,3,11,5,10,6,-1,-1,-1,-1},
+	{9,2,1,9,11,2,9,4,11,7,11,4,5,10,6,-1},
+	{8,4,7,3,11,5,3,5,1,5,11,6,-1,-1,-1,-1},
+	{5,1,11,5,11,6,1,0,11,7,11,4,0,4,11,-1},
+	{0,5,9,0,6,5,0,3,6,11,6,3,8,4,7,-1},
+	{6,5,9,6,9,11,4,7,9,7,11,9,-1,-1,-1,-1},
+	{10,4,9,6,4,10,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{4,10,6,4,9,10,0,8,3,-1,-1,-1,-1,-1,-1,-1},
+	{10,0,1,10,6,0,6,4,0,-1,-1,-1,-1,-1,-1,-1},
+	{8,3,1,8,1,6,8,6,4,6,1,10,-1,-1,-1,-1},
+	{1,4,9,1,2,4,2,6,4,-1,-1,-1,-1,-1,-1,-1},
+	{3,0,8,1,2,9,2,4,9,2,6,4,-1,-1,-1,-1},
+	{0,2,4,4,2,6,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{8,3,2,8,2,4,4,2,6,-1,-1,-1,-1,-1,-1,-1},
+	{10,4,9,10,6,4,11,2,3,-1,-1,-1,-1,-1,-1,-1},
+	{0,8,2,2,8,11,4,9,10,4,10,6,-1,-1,-1,-1},
+	{3,11,2,0,1,6,0,6,4,6,1,10,-1,-1,-1,-1},
+	{6,4,1,6,1,10,4,8,1,2,1,11,8,11,1,-1},
+	{9,6,4,9,3,6,9,1,3,11,6,3,-1,-1,-1,-1},
+	{8,11,1,8,1,0,11,6,1,9,1,4,6,4,1,-1},
+	{3,11,6,3,6,0,0,6,4,-1,-1,-1,-1,-1,-1,-1},
+	{6,4,8,11,6,8,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{7,10,6,7,8,10,8,9,10,-1,-1,-1,-1,-1,-1,-1},
+	{0,7,3,0,10,7,0,9,10,6,7,10,-1,-1,-1,-1},
+	{10,6,7,1,10,7,1,7,8,1,8,0,-1,-1,-1,-1},
+	{10,6,7,10,7,1,1,7,3,-1,-1,-1,-1,-1,-1,-1},
+	{1,2,6,1,6,8,1,8,9,8,6,7,-1,-1,-1,-1},
+	{2,6,9,2,9,1,6,7,9,0,9,3,7,3,9,-1},
+	{7,8,0,7,0,6,6,0,2,-1,-1,-1,-1,-1,-1,-1},
+	{7,3,2,6,7,2,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{2,3,11,10,6,8,10,8,9,8,6,7,-1,-1,-1,-1},
+	{2,0,7,2,7,11,0,9,7,6,7,10,9,10,7,-1},
+	{1,8,0,1,7,8,1,10,7,6,7,10,2,3,11,-1},
+	{11,2,1,11,1,7,10,6,1,6,7,1,-1,-1,-1,-1},
+	{8,9,6,8,6,7,9,1,6,11,6,3,1,3,6,-1},
+	{0,9,1,11,6,7,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{7,8,0,7,0,6,3,11,0,11,6,0,-1,-1,-1,-1},
+	{7,11,6,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{7,6,11,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{3,0,8,11,7,6,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{0,1,9,11,7,6,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{8,1,9,8,3,1,11,7,6,-1,-1,-1,-1,-1,-1,-1},
+	{10,1,2,6,11,7,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{1,2,10,3,0,8,6,11,7,-1,-1,-1,-1,-1,-1,-1},
+	{2,9,0,2,10,9,6,11,7,-1,-1,-1,-1,-1,-1,-1},
+	{6,11,7,2,10,3,10,8,3,10,9,8,-1,-1,-1,-1},
+	{7,2,3,6,2,7,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{7,0,8,7,6,0,6,2,0,-1,-1,-1,-1,-1,-1,-1},
+	{2,7,6,2,3,7,0,1,9,-1,-1,-1,-1,-1,-1,-1},
+	{1,6,2,1,8,6,1,9,8,8,7,6,-1,-1,-1,-1},
+	{10,7,6,10,1,7,1,3,7,-1,-1,-1,-1,-1,-1,-1},
+	{10,7,6,1,7,10,1,8,7,1,0,8,-1,-1,-1,-1},
+	{0,3,7,0,7,10,0,10,9,6,10,7,-1,-1,-1,-1},
+	{7,6,10,7,10,8,8,10,9,-1,-1,-1,-1,-1,-1,-1},
+	{6,8,4,11,8,6,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{3,6,11,3,0,6,0,4,6,-1,-1,-1,-1,-1,-1,-1},
+	{8,6,11,8,4,6,9,0,1,-1,-1,-1,-1,-1,-1,-1},
+	{9,4,6,9,6,3,9,3,1,11,3,6,-1,-1,-1,-1},
+	{6,8,4,6,11,8,2,10,1,-1,-1,-1,-1,-1,-1,-1},
+	{1,2,10,3,0,11,0,6,11,0,4,6,-1,-1,-1,-1},
+	{4,11,8,4,6,11,0,2,9,2,10,9,-1,-1,-1,-1},
+	{10,9,3,10,3,2,9,4,3,11,3,6,4,6,3,-1},
+	{8,2,3,8,4,2,4,6,2,-1,-1,-1,-1,-1,-1,-1},
+	{0,4,2,4,6,2,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{1,9,0,2,3,4,2,4,6,4,3,8,-1,-1,-1,-1},
+	{1,9,4,1,4,2,2,4,6,-1,-1,-1,-1,-1,-1,-1},
+	{8,1,3,8,6,1,8,4,6,6,10,1,-1,-1,-1,-1},
+	{10,1,0,10,0,6,6,0,4,-1,-1,-1,-1,-1,-1,-1},
+	{4,6,3,4,3,8,6,10,3,0,3,9,10,9,3,-1},
+	{10,9,4,6,10,4,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{4,9,5,7,6,11,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{0,8,3,4,9,5,11,7,6,-1,-1,-1,-1,-1,-1,-1},
+	{5,0,1,5,4,0,7,6,11,-1,-1,-1,-1,-1,-1,-1},
+	{11,7,6,8,3,4,3,5,4,3,1,5,-1,-1,-1,-1},
+	{9,5,4,10,1,2,7,6,11,-1,-1,-1,-1,-1,-1,-1},
+	{6,11,7,1,2,10,0,8,3,4,9,5,-1,-1,-1,-1},
+	{7,6,11,5,4,10,4,2,10,4,0,2,-1,-1,-1,-1},
+	{3,4,8,3,5,4,3,2,5,10,5,2,11,7,6,-1},
+	{7,2,3,7,6,2,5,4,9,-1,-1,-1,-1,-1,-1,-1},
+	{9,5,4,0,8,6,0,6,2,6,8,7,-1,-1,-1,-1},
+	{3,6,2,3,7,6,1,5,0,5,4,0,-1,-1,-1,-1},
+	{6,2,8,6,8,7,2,1,8,4,8,5,1,5,8,-1},
+	{9,5,4,10,1,6,1,7,6,1,3,7,-1,-1,-1,-1},
+	{1,6,10,1,7,6,1,0,7,8,7,0,9,5,4,-1},
+	{4,0,10,4,10,5,0,3,10,6,10,7,3,7,10,-1},
+	{7,6,10,7,10,8,5,4,10,4,8,10,-1,-1,-1,-1},
+	{6,9,5,6,11,9,11,8,9,-1,-1,-1,-1,-1,-1,-1},
+	{3,6,11,0,6,3,0,5,6,0,9,5,-1,-1,-1,-1},
+	{0,11,8,0,5,11,0,1,5,5,6,11,-1,-1,-1,-1},
+	{6,11,3,6,3,5,5,3,1,-1,-1,-1,-1,-1,-1,-1},
+	{1,2,10,9,5,11,9,11,8,11,5,6,-1,-1,-1,-1},
+	{0,11,3,0,6,11,0,9,6,5,6,9,1,2,10,-1},
+	{11,8,5,11,5,6,8,0,5,10,5,2,0,2,5,-1},
+	{6,11,3,6,3,5,2,10,3,10,5,3,-1,-1,-1,-1},
+	{5,8,9,5,2,8,5,6,2,3,8,2,-1,-1,-1,-1},
+	{9,5,6,9,6,0,0,6,2,-1,-1,-1,-1,-1,-1,-1},
+	{1,5,8,1,8,0,5,6,8,3,8,2,6,2,8,-1},
+	{1,5,6,2,1,6,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{1,3,6,1,6,10,3,8,6,5,6,9,8,9,6,-1},
+	{10,1,0,10,0,6,9,5,0,5,6,0,-1,-1,-1,-1},
+	{0,3,8,5,6,10,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{10,5,6,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{11,5,10,7,5,11,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{11,5,10,11,7,5,8,3,0,-1,-1,-1,-1,-1,-1,-1},
+	{5,11,7,5,10,11,1,9,0,-1,-1,-1,-1,-1,-1,-1},
+	{10,7,5,10,11,7,9,8,1,8,3,1,-1,-1,-1,-1},
+	{11,1,2,11,7,1,7,5,1,-1,-1,-1,-1,-1,-1,-1},
+	{0,8,3,1,2,7,1,7,5,7,2,11,-1,-1,-1,-1},
+	{9,7,5,9,2,7,9,0,2,2,11,7,-1,-1,-1,-1},
+	{7,5,2,7,2,11,5,9,2,3,2,8,9,8,2,-1},
+	{2,5,10,2,3,5,3,7,5,-1,-1,-1,-1,-1,-1,-1},
+	{8,2,0,8,5,2,8,7,5,10,2,5,-1,-1,-1,-1},
+	{9,0,1,5,10,3,5,3,7,3,10,2,-1,-1,-1,-1},
+	{9,8,2,9,2,1,8,7,2,10,2,5,7,5,2,-1},
+	{1,3,5,3,7,5,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{0,8,7,0,7,1,1,7,5,-1,-1,-1,-1,-1,-1,-1},
+	{9,0,3,9,3,5,5,3,7,-1,-1,-1,-1,-1,-1,-1},
+	{9,8,7,5,9,7,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{5,8,4,5,10,8,10,11,8,-1,-1,-1,-1,-1,-1,-1},
+	{5,0,4,5,11,0,5,10,11,11,3,0,-1,-1,-1,-1},
+	{0,1,9,8,4,10,8,10,11,10,4,5,-1,-1,-1,-1},
+	{10,11,4,10,4,5,11,3,4,9,4,1,3,1,4,-1},
+	{2,5,1,2,8,5,2,11,8,4,5,8,-1,-1,-1,-1},
+	{0,4,11,0,11,3,4,5,11,2,11,1,5,1,11,-1},
+	{0,2,5,0,5,9,2,11,5,4,5,8,11,8,5,-1},
+	{9,4,5,2,11,3,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{2,5,10,3,5,2,3,4,5,3,8,4,-1,-1,-1,-1},
+	{5,10,2,5,2,4,4,2,0,-1,-1,-1,-1,-1,-1,-1},
+	{3,10,2,3,5,10,3,8,5,4,5,8,0,1,9,-1},
+	{5,10,2,5,2,4,1,9,2,9,4,2,-1,-1,-1,-1},
+	{8,4,5,8,5,3,3,5,1,-1,-1,-1,-1,-1,-1,-1},
+	{0,4,5,1,0,5,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{8,4,5,8,5,3,9,0,5,0,3,5,-1,-1,-1,-1},
+	{9,4,5,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{4,11,7,4,9,11,9,10,11,-1,-1,-1,-1,-1,-1,-1},
+	{0,8,3,4,9,7,9,11,7,9,10,11,-1,-1,-1,-1},
+	{1,10,11,1,11,4,1,4,0,7,4,11,-1,-1,-1,-1},
+	{3,1,4,3,4,8,1,10,4,7,4,11,10,11,4,-1},
+	{4,11,7,9,11,4,9,2,11,9,1,2,-1,-1,-1,-1},
+	{9,7,4,9,11,7,9,1,11,2,11,1,0,8,3,-1},
+	{11,7,4,11,4,2,2,4,0,-1,-1,-1,-1,-1,-1,-1},
+	{11,7,4,11,4,2,8,3,4,3,2,4,-1,-1,-1,-1},
+	{2,9,10,2,7,9,2,3,7,7,4,9,-1,-1,-1,-1},
+	{9,10,7,9,7,4,10,2,7,8,7,0,2,0,7,-1},
+	{3,7,10,3,10,2,7,4,10,1,10,0,4,0,10,-1},
+	{1,10,2,8,7,4,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{4,9,1,4,1,7,7,1,3,-1,-1,-1,-1,-1,-1,-1},
+	{4,9,1,4,1,7,0,8,1,8,7,1,-1,-1,-1,-1},
+	{4,0,3,7,4,3,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{4,8,7,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{9,10,8,10,11,8,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{3,0,9,3,9,11,11,9,10,-1,-1,-1,-1,-1,-1,-1},
+	{0,1,10,0,10,8,8,10,11,-1,-1,-1,-1,-1,-1,-1},
+	{3,1,10,11,3,10,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{1,2,11,1,11,9,9,11,8,-1,-1,-1,-1,-1,-1,-1},
+	{3,0,9,3,9,11,1,2,9,2,11,9,-1,-1,-1,-1},
+	{0,2,11,8,0,11,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{3,2,11,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{2,3,8,2,8,10,10,8,9,-1,-1,-1,-1,-1,-1,-1},
+	{9,10,2,0,9,2,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{2,3,8,2,8,10,0,1,8,1,10,8,-1,-1,-1,-1},
+	{1,10,2,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{1,3,8,9,1,8,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{0,9,1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{0,3,8,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+	{-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1}
+};
+
+// Edge-to-vertex mapping: each edge connects two of the 8 cube corners
+static const int mc_edge_conn[12][2] = {
+	{0,1}, {1,2}, {2,3}, {3,0},
+	{4,5}, {5,6}, {6,7}, {7,4},
+	{0,4}, {1,5}, {2,6}, {3,7}
+};
+
+Shape ccadcpp_eval_implicit(ccad_implicit_fn fn, void *user_data,
+                            double x_min, double y_min, double z_min,
+                            double x_max, double y_max, double z_max,
+                            double cell_size) {
+	if(!fn || cell_size <= 0.0) return nullptr;
+
+	try {
+		// Grid dimensions
+		int nx = (int)ceil((x_max - x_min) / cell_size) + 1;
+		int ny = (int)ceil((y_max - y_min) / cell_size) + 1;
+		int nz = (int)ceil((z_max - z_min) / cell_size) + 1;
+
+		if(nx < 2 || ny < 2 || nz < 2) return nullptr;
+		if((long long)nx * ny * nz > 100000000LL) return nullptr; // sanity limit: 100M voxels
+
+		// ---- Phase 1: Evaluate SDF on grid ----
+		// Flat array for vectorization-friendly access
+		std::vector<float> grid(nx * ny * nz);
+
+		// Evaluate in z-major order (good cache locality for marching cubes)
+		for(int iz = 0; iz < nz; iz++) {
+			double z = z_min + iz * cell_size;
+			for(int iy = 0; iy < ny; iy++) {
+				double y = y_min + iy * cell_size;
+				for(int ix = 0; ix < nx; ix++) {
+					double x = x_min + ix * cell_size;
+					grid[iz * ny * nx + iy * nx + ix] = fn(x, y, z, user_data);
+				}
+			}
+		}
+
+		// ---- Phase 2: Marching cubes ----
+		// Output buffers - pre-estimate capacity
+		int est_tris = (nx-1) * (ny-1) * (nz-1) / 4; // rough estimate
+		if(est_tris < 1024) est_tris = 1024;
+		std::vector<float> out_verts;
+		std::vector<int> out_indices;
+		out_verts.reserve(est_tris * 9);   // 3 verts * 3 coords
+		out_indices.reserve(est_tris * 3);
+
+		// Vertex deduplication via edge-based indexing
+		// Key: encode edge as (lower_grid_index * 12 + edge_within_cell)
+		// Use a hash map for dedup
+		struct EdgeHash {
+			size_t operator()(int64_t key) const {
+				return (size_t)(key * 2654435761ULL);
+			}
+		};
+		std::unordered_map<int64_t, int, EdgeHash> edge_to_vertex;
+		edge_to_vertex.reserve(est_tris * 3);
+
+		// Corner offsets in the flat grid: dx, dy, dz for each of 8 cube corners
+		//   0:(0,0,0) 1:(1,0,0) 2:(1,1,0) 3:(0,1,0)
+		//   4:(0,0,1) 5:(1,0,1) 6:(1,1,1) 7:(0,1,1)
+		const int corner_dx[8] = {0,1,1,0, 0,1,1,0};
+		const int corner_dy[8] = {0,0,1,1, 0,0,1,1};
+		const int corner_dz[8] = {0,0,0,0, 1,1,1,1};
+
+		for(int iz = 0; iz < nz - 1; iz++) {
+			for(int iy = 0; iy < ny - 1; iy++) {
+				for(int ix = 0; ix < nx - 1; ix++) {
+					// Read 8 corner values
+					float val[8];
+					for(int c = 0; c < 8; c++) {
+						int gx = ix + corner_dx[c];
+						int gy = iy + corner_dy[c];
+						int gz = iz + corner_dz[c];
+						val[c] = grid[gz * ny * nx + gy * nx + gx];
+					}
+
+					// Compute cube index
+					int cube_index = 0;
+					for(int c = 0; c < 8; c++) {
+						if(val[c] < 0.0f) cube_index |= (1 << c);
+					}
+
+					if(cube_index == 0 || cube_index == 255) continue;
+
+					unsigned short edges = mc_edge_table[cube_index];
+
+					// For each intersected edge, compute or retrieve vertex
+					int edge_verts[12];
+
+					for(int e = 0; e < 12; e++) {
+						if(!(edges & (1 << e))) continue;
+
+						int c0 = mc_edge_conn[e][0];
+						int c1 = mc_edge_conn[e][1];
+
+						// Global grid coords of edge endpoints
+						int gx0 = ix + corner_dx[c0], gy0 = iy + corner_dy[c0], gz0 = iz + corner_dz[c0];
+						int gx1 = ix + corner_dx[c1], gy1 = iy + corner_dy[c1], gz1 = iz + corner_dz[c1];
+
+						// Canonical edge key: use lower grid index + direction
+						// Each edge is shared by up to 4 cells, so we canonicalize
+						int gi0 = gz0 * ny * nx + gy0 * nx + gx0;
+						int gi1 = gz1 * ny * nx + gy1 * nx + gx1;
+						int64_t edge_key;
+						if(gi0 < gi1) {
+							edge_key = (int64_t)gi0 * 3;
+							// Determine direction: x=0, y=1, z=2
+							if(gx1 > gx0) edge_key += 0;
+							else if(gy1 > gy0) edge_key += 1;
+							else edge_key += 2;
+						} else {
+							edge_key = (int64_t)gi1 * 3;
+							if(gx0 > gx1) edge_key += 0;
+							else if(gy0 > gy1) edge_key += 1;
+							else edge_key += 2;
+						}
+
+						auto it = edge_to_vertex.find(edge_key);
+						if(it != edge_to_vertex.end()) {
+							edge_verts[e] = it->second;
+						} else {
+							// Interpolate position
+							float v0 = val[c0], v1 = val[c1];
+							float t = v0 / (v0 - v1);
+							if(t < 0.0f) t = 0.0f;
+							if(t > 1.0f) t = 1.0f;
+
+							float px = (float)(x_min + gx0 * cell_size) + t * (float)((gx1 - gx0) * cell_size);
+							float py = (float)(y_min + gy0 * cell_size) + t * (float)((gy1 - gy0) * cell_size);
+							float pz = (float)(z_min + gz0 * cell_size) + t * (float)((gz1 - gz0) * cell_size);
+
+							int vi = (int)(out_verts.size() / 3);
+							out_verts.push_back(px);
+							out_verts.push_back(py);
+							out_verts.push_back(pz);
+
+							edge_to_vertex[edge_key] = vi;
+							edge_verts[e] = vi;
+						}
+					}
+
+					// Emit triangles
+					const int *tri = mc_tri_table[cube_index];
+					for(int t = 0; tri[t] != -1; t += 3) {
+						out_indices.push_back(edge_verts[tri[t]]);
+						out_indices.push_back(edge_verts[tri[t+1]]);
+						out_indices.push_back(edge_verts[tri[t+2]]);
+					}
+				}
+			}
+		}
+
+		int num_verts = (int)(out_verts.size() / 3);
+		int num_tris = (int)(out_indices.size() / 3);
+
+		if(num_tris == 0) return nullptr;
+
+		// ---- Phase 3: Convert triangle mesh to B-Rep ----
+		// Build a Poly_Triangulation directly and attach it to a face.
+		// This is O(N) instead of O(N * OCCT_topology_overhead).
+
+		Handle(Poly_Triangulation) poly = new Poly_Triangulation(num_verts, num_tris, false);
+
+		// Set vertices
+		for(int i = 0; i < num_verts; i++) {
+			poly->SetNode(i + 1, gp_Pnt(out_verts[i*3], out_verts[i*3+1], out_verts[i*3+2]));
+		}
+
+		// Set triangles (1-based indices, reversed winding for OCCT convention)
+		for(int t = 0; t < num_tris; t++) {
+			poly->SetTriangle(t + 1, Poly_Triangle(
+				out_indices[t*3 + 0] + 1,
+				out_indices[t*3 + 2] + 1,
+				out_indices[t*3 + 1] + 1));
+		}
+
+		// Create a face with this triangulation
+		// We use a dummy planar surface spanning the bounding box
+		BRep_Builder builder;
+		TopoDS_Face face;
+		builder.MakeFace(face);
+		builder.UpdateFace(face, poly);
+
+		// Build shell → solid
+		TopoDS_Shell shell;
+		builder.MakeShell(shell);
+		builder.Add(shell, face);
+
+		TopoDS_Solid solid;
+		builder.MakeSolid(solid);
+		builder.Add(solid, shell);
+
+		return toShape(solid);
+
+	} catch(...) {
+		return nullptr;
+	}
+}
+
+// ---- Mesh connected component cleanup ----
+
+Shape ccadcpp_mesh_clean(Shape s, double min_volume_fraction) {
+	try {
+		if(!s) return nullptr;
+		const TopoDS_Shape &shape = fromShape(s);
+
+		// Collect all triangulation into a single vertex/index buffer
+		std::vector<double> verts;
+		std::vector<int> indices;
+
+		for(TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
+			TopLoc_Location loc;
+			Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(
+				TopoDS::Face(ex.Current()), loc);
+			if(tri.IsNull()) continue;
+
+			int base = (int)(verts.size() / 3);
+			for(int i = 1; i <= tri->NbNodes(); i++) {
+				gp_Pnt p = tri->Node(i).Transformed(loc);
+				verts.push_back(p.X());
+				verts.push_back(p.Y());
+				verts.push_back(p.Z());
+			}
+			for(int i = 1; i <= tri->NbTriangles(); i++) {
+				int n1, n2, n3;
+				tri->Triangle(i).Get(n1, n2, n3);
+				indices.push_back(base + n1 - 1);
+				indices.push_back(base + n2 - 1);
+				indices.push_back(base + n3 - 1);
+			}
+		}
+
+		int nv = (int)(verts.size() / 3);
+		int nt = (int)(indices.size() / 3);
+		if(nt == 0) return nullptr;
+
+		// Union-Find for connected components
+		std::vector<int> parent(nv);
+		for(int i = 0; i < nv; i++) parent[i] = i;
+
+		std::function<int(int)> find = [&](int x) -> int {
+			while(parent[x] != x) {
+				parent[x] = parent[parent[x]];
+				x = parent[x];
+			}
+			return x;
+		};
+
+		for(int t = 0; t < nt; t++) {
+			int a = find(indices[t*3]);
+			int b = find(indices[t*3+1]);
+			int c = find(indices[t*3+2]);
+			if(a != b) parent[a] = b;
+			if(find(c) != find(b)) parent[find(c)] = find(b);
+		}
+
+		// Assign component IDs
+		std::unordered_map<int, int> root_to_comp;
+		int num_components = 0;
+		std::vector<int> vert_comp(nv);
+		for(int i = 0; i < nv; i++) {
+			int r = find(i);
+			auto it = root_to_comp.find(r);
+			if(it == root_to_comp.end()) {
+				root_to_comp[r] = num_components;
+				vert_comp[i] = num_components++;
+			} else {
+				vert_comp[i] = it->second;
+			}
+		}
+
+		// Compute signed volume per component (divergence theorem)
+		std::vector<double> comp_vol(num_components, 0.0);
+		for(int t = 0; t < nt; t++) {
+			int i0 = indices[t*3], i1 = indices[t*3+1], i2 = indices[t*3+2];
+			int comp = vert_comp[i0];
+			double v0x = verts[i0*3], v0y = verts[i0*3+1], v0z = verts[i0*3+2];
+			double v1x = verts[i1*3], v1y = verts[i1*3+1], v1z = verts[i1*3+2];
+			double v2x = verts[i2*3], v2y = verts[i2*3+1], v2z = verts[i2*3+2];
+			double cx = v1y * v2z - v1z * v2y;
+			double cy = v1z * v2x - v1x * v2z;
+			double cz = v1x * v2y - v1y * v2x;
+			comp_vol[comp] += v0x * cx + v0y * cy + v0z * cz;
+		}
+
+		double total_vol = 0.0;
+		for(int c = 0; c < num_components; c++) {
+			comp_vol[c] = std::fabs(comp_vol[c]) / 6.0;
+			total_vol += comp_vol[c];
+		}
+
+		double threshold = total_vol * min_volume_fraction;
+
+		std::vector<bool> keep(num_components);
+		int kept = 0;
+		for(int c = 0; c < num_components; c++) {
+			keep[c] = (comp_vol[c] >= threshold);
+			if(keep[c]) kept++;
+		}
+
+		if(kept == num_components) {
+			return toShape(shape);
+		}
+		if(kept == 0) return nullptr;
+
+		// Remap vertices and build new mesh with only kept components
+		std::vector<int> vert_remap(nv, -1);
+		std::vector<double> new_verts;
+		int new_nv = 0;
+		for(int i = 0; i < nv; i++) {
+			if(keep[vert_comp[i]]) {
+				vert_remap[i] = new_nv++;
+				new_verts.push_back(verts[i*3]);
+				new_verts.push_back(verts[i*3+1]);
+				new_verts.push_back(verts[i*3+2]);
+			}
+		}
+
+		std::vector<int> new_indices;
+		for(int t = 0; t < nt; t++) {
+			int i0 = indices[t*3], i1 = indices[t*3+1], i2 = indices[t*3+2];
+			if(keep[vert_comp[i0]]) {
+				new_indices.push_back(vert_remap[i0]);
+				new_indices.push_back(vert_remap[i1]);
+				new_indices.push_back(vert_remap[i2]);
+			}
+		}
+
+		int new_nt = (int)(new_indices.size() / 3);
+
+		Handle(Poly_Triangulation) poly = new Poly_Triangulation(new_nv, new_nt, false);
+		for(int i = 0; i < new_nv; i++) {
+			poly->SetNode(i + 1, gp_Pnt(new_verts[i*3], new_verts[i*3+1], new_verts[i*3+2]));
+		}
+		for(int t = 0; t < new_nt; t++) {
+			poly->SetTriangle(t + 1, Poly_Triangle(
+				new_indices[t*3] + 1, new_indices[t*3+1] + 1, new_indices[t*3+2] + 1));
+		}
+
+		BRep_Builder builder;
+		TopoDS_Face face;
+		builder.MakeFace(face);
+		builder.UpdateFace(face, poly);
+
+		TopoDS_Shell shell;
+		builder.MakeShell(shell);
+		builder.Add(shell, face);
+
+		TopoDS_Solid solid;
+		builder.MakeSolid(solid);
+		builder.Add(solid, shell);
+
+		return toShape(solid);
+
+	} catch(...) {
+		return nullptr;
+	}
 }

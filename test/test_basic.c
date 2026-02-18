@@ -189,6 +189,26 @@ void test_ccad_api(void) {
 	ccad_free(small_box);
 	ccad_free(diff_box);
 
+	/* -------------------------------------------------------------- */
+	/* 10. Intersection - overlap region of two boxes */
+	Shape i_box1 = ccad_box(0.0, 0.0, 0.0,
+				 2.0, 2.0, 2.0);
+	Shape i_box2 = ccad_box(1.0, 1.0, 1.0,
+				 3.0, 3.0, 3.0);
+	Shape inter = ccad_intersection(i_box1, i_box2);
+	assert(inter != NULL);
+	double vol_inter = ccad_volume(inter);
+	/* Overlap is (1,1,1)-(2,2,2) = unit cube */
+	assert(fabs(vol_inter - 1.0) < EPS);
+	ret = ccad_centroid(inter, &cx, &cy, &cz);
+	assert(ret == 0);
+	assert(fabs(cx - 1.5) < EPS);
+	assert(fabs(cy - 1.5) < EPS);
+	assert(fabs(cz - 1.5) < EPS);
+	ccad_free(i_box1);
+	ccad_free(i_box2);
+	ccad_free(inter);
+
 	printf("All tests passed.\n");
 }
 

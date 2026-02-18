@@ -107,6 +107,10 @@ Shape ccad_difference(Shape a, Shape b) {
 	return ccadcpp_difference(a, b);
 }
 
+Shape ccad_intersection(Shape a, Shape b) {
+	return ccadcpp_intersection(a, b);
+}
+
 //----------  Splines & Advanced -----------------------------------
 Shape ccad_quadratic_spline_wire(const double *pts, size_t npts) {
 	return ccadcpp_quadratic_spline_wire(pts, npts);
@@ -151,6 +155,14 @@ Shape ccad_simplify(const Shape s) {
 
 Shape ccad_simplify_to_solid(const Shape s) {
 	return ccadcpp_simplify_to_solid(s);
+}
+
+Shape ccad_heal(Shape s) {
+	return ccadcpp_heal(s);
+}
+
+int ccad_is_valid(Shape s) {
+	return ccadcpp_is_valid(s);
 }
 
 
@@ -215,5 +227,90 @@ Shape ccad_read_obj(const char *filename, int nlen) {
 	return ccadcpp_read_obj(fname.c_str());
 }
 
+
+//----------  Section / Offset / Shell ------------------------------
+Shape ccad_section(Shape s, double px, double py, double pz,
+		    double nx, double ny, double nz) {
+	return ccadcpp_section(s, px, py, pz, nx, ny, nz);
+}
+
+Shape ccad_offset(Shape s, double distance) {
+	return ccadcpp_offset(s, distance);
+}
+
+Shape ccad_shell(Shape s, double thickness) {
+	return ccadcpp_shell(s, thickness);
+}
+
+//----------  Topology traversal -----------------------------------
+int ccad_num_faces(Shape s) { return ccadcpp_num_faces(s); }
+Shape ccad_get_face(Shape s, int index) { return ccadcpp_get_face(s, index); }
+int ccad_num_edges(Shape s) { return ccadcpp_num_edges(s); }
+Shape ccad_get_edge(Shape s, int index) { return ccadcpp_get_edge(s, index); }
+int ccad_num_vertices(Shape s) { return ccadcpp_num_vertices(s); }
+int ccad_get_vertex(Shape s, int index, double *x, double *y, double *z) {
+	return ccadcpp_get_vertex(s, index, x, y, z);
+}
+
+//----------  Discretization ---------------------------------------
+int ccad_edge_points(Shape edge, int npts, double *out_xyz) {
+	return ccadcpp_edge_points(edge, npts, out_xyz);
+}
+
+int ccad_face_points(Shape face, int nu, int nv, double *out_xyz) {
+	return ccadcpp_face_points(face, nu, nv, out_xyz);
+}
+
+//----------  Point / Normal / Ray queries -------------------------
+int ccad_closest_point(Shape s, double px, double py, double pz,
+			double *ox, double *oy, double *oz, double *dist) {
+	return ccadcpp_closest_point(s, px, py, pz, ox, oy, oz, dist);
+}
+
+int ccad_ray_cast(Shape s, double ox, double oy, double oz,
+		   double dx, double dy, double dz,
+		   double *hx, double *hy, double *hz, double *dist) {
+	return ccadcpp_ray_cast(s, ox, oy, oz, dx, dy, dz, hx, hy, hz, dist);
+}
+
+int ccad_surface_normal(Shape face, double u, double v,
+			 double *nx, double *ny, double *nz) {
+	return ccadcpp_surface_normal(face, u, v, nx, ny, nz);
+}
+
+//----------  Triangle extraction ----------------------------------
+int ccad_get_triangles(Shape s, float resolution,
+			float *verts, int *indices,
+			int max_tris, int *out_nverts, int *out_ntris) {
+	return ccadcpp_get_triangles(s, resolution, verts, indices,
+	                             max_tris, out_nverts, out_ntris);
+}
+
+//----------  Spline (generalized) ---------------------------------
+Shape ccad_spline_wire(const double *pts, size_t npts, int order) {
+	return ccadcpp_spline_wire(pts, npts, order);
+}
+
+//----------  Compound / Explode -----------------------------------
+Shape ccad_compound(const Shape *shapes, size_t n) {
+	return ccadcpp_compound(shapes, n);
+}
+
+int ccad_explode(Shape compound, Shape *out, size_t max_out) {
+	return ccadcpp_explode(compound, out, max_out);
+}
+
+//----------  Implicit function evaluation -------------------------
+Shape ccad_eval_implicit(ccad_implicit_fn fn, void *user_data,
+			  double x_min, double y_min, double z_min,
+			  double x_max, double y_max, double z_max,
+			  double cell_size) {
+	return ccadcpp_eval_implicit(fn, user_data,
+		x_min, y_min, z_min, x_max, y_max, z_max, cell_size);
+}
+
+Shape ccad_mesh_clean(Shape s, double min_volume_fraction) {
+	return ccadcpp_mesh_clean(s, min_volume_fraction);
+}
 
 } //extern "C"--
